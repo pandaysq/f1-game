@@ -8,14 +8,17 @@ extends RefCounted
 signal lap_completed(car_index: int, lap_time: float)
 signal race_finished(classification: Array)
 
-const TICK_DT := 1.0 / 120.0
 ## Wake (dirty air / slipstream) and the nearest-ahead cache recompute at
 ## reduced rates: their O(n^2) pair scans were the top CPU cost of a
 ## full grid at 120 Hz on phones (0.10.2 fps triage: ~9 ms per tick on
 ## the QA x86 sandbox). DRS itself stays per-tick: it is cheap and
-## reads the cached nearest-ahead index.
-const WAKE_EVERY_TICKS := 6
-const AHEAD_EVERY_TICKS := 4
+## reads the cached nearest-ahead index. The intervals scale with the
+## physics rate: 6/4 ticks at 120 Hz, 3/2 at 60 Hz.
+var _wake_every := 6
+var _ahead_every := 4
+## vehicle.json is read+parsed once per session, not once per wake update:
+## the wake scan runs 20x/s and the per-call JSON parse was a hidden cost.
+var _vehicle_cache: Dictionary = {}
 
 var track: TrackData
 var config: Dictionary = {}
@@ -50,6 +53,9 @@ func _init(p_track: TrackData, p_config: Dictionary, p_car_count: int) -> void:
 	config = p_config
 	car_count = p_car_count
 	total_laps = maxf(int(p_config.get("laps", 5)), 1)
+	var hz := maxf(float(Engine.physics_ticks_per_second), 30.0)
+	_wake_every = maxi(1, int(round(hz / 20.0)))
+	_ahead_every = maxi(1, int(round(hz / 30.0)))
 	progress.resize(car_count)
 	progress.fill(-1.0)
 	laps_completed.resize(car_count)
@@ -143,9 +149,9 @@ func update(car_states: Array, delta: float) -> void:
 		var state: Dictionary = car_states[i]
 		_track_car(i, state.get("pos", Vector3.ZERO) as Vector3, delta)
 		speeds[i] = float(state.get("speed", 0.0))
-	if _tick % WAKE_EVERY_TICKS == 1:
+	if _tick % _wake_every == 1:
 		_update_wakes(car_states)
-	if _tick % AHEAD_EVERY_TICKS == 1:
+	if _tick % _ahead_every == 1:
 		_update_ahead()
 	_update_drs(car_states)
 	if not classification.is_empty():
@@ -415,11 +421,12 @@ func _classify() -> void:
 
 
 func _vehicle_data() -> Dictionary:
-	var text := FileAccess.get_file_as_string("res://assets/data/vehicle.json")
-	var parsed: Variant = JSON.parse_string(text)
-	if parsed is Dictionary:
-		return parsed
-	return {}
+	if _vehicle_cache.is_empty():
+		var text := FileAccess.get_file_as_string("res://assets/data/vehicle.json")
+		var parsed: Variant = JSON.parse_string(text)
+		if parsed is Dictionary:
+			_vehicle_cache = parsed
+	return _vehicle_cache
 
 
 ## Aero context for car i (set onto Car.aero_wake_df / aero_wake_drag).

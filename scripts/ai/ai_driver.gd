@@ -9,14 +9,14 @@ extends Node
 
 signal reset_requested
 
-const TICK_DT := 1.0 / 120.0
 const WHEELBASE_M := 3.1
 const V_TOP_MPS := 82.0
 const BRAKE_LOOKAHEAD_M := 70.0
-## Steering/throttle recompute every DECISION_TICKS ticks (30 Hz at the
-## 120 Hz sim rate) — per-tick GDScript AI was the top CPU cost on
-## phones (0.10.2 fps triage). Command slew rate is scaled to match.
-const DECISION_TICKS := 4
+## Steering/throttle recompute at 30 Hz — per-tick GDScript AI was the top
+## CPU cost on phones (0.10.2 fps triage). The tick interval is derived from
+## Engine.physics_ticks_per_second (4 ticks at 120 Hz, 2 at 60 Hz) and the
+## command slew rate is scaled to match.
+const DECISION_HZ := 30.0
 ## Line-index search window around the last index (at 30 Hz decisions a
 ## car covers under 3 m per decision; +-12 points is ~70 m of slack).
 const SEARCH_WINDOW := 12
@@ -41,6 +41,7 @@ var _rng := RandomNumberGenerator.new()
 var _offtrack_seconds := 0.0
 var _stuck_seconds := 0.0
 var _decision_countdown := 0
+var _decision_ticks := 4
 var _cmd_throttle := 0.0
 var _cmd_brake := 0.0
 var _mu_eff := 0.95
@@ -67,6 +68,7 @@ func setup(
 	difficulty = p_difficulty
 	seed_value = p_seed
 	_rng.seed = p_seed
+	_decision_ticks = maxi(1, int(round(Engine.physics_ticks_per_second / DECISION_HZ)))
 	# AI uses the full assist stack except steering assist (it steers itself)
 	car.assists_on["auto_gearbox"] = true
 	car.assists_on["traction_control"] = true
@@ -92,20 +94,20 @@ func setup(
 	}
 
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if car == null or line == null or profile == null:
 		return
 	if not frozen:
 		var v_fwd := _forward_speed()
-		_recovery_tick(v_fwd)
+		_recovery_tick(v_fwd, delta)
 		# decisions at 30 Hz (0.10.2): pure-pursuit steering and the throttle
-		# envelope change slowly next to a 120 Hz tick; between decisions the
-		# last commanded values are reused as-is
+		# envelope change slowly next to the physics tick; between decisions
+		# the last commanded values are reused as-is
 		_decision_countdown -= 1
 		if _decision_countdown <= 0:
-			_decision_countdown = DECISION_TICKS
+			_decision_countdown = _decision_ticks
 			_update_index()
-			var steer := _steering(v_fwd)
+			var steer := _steering(v_fwd, delta)
 			# the profile already IS the achievable speed at this point (its own
 			# backward pass is monotone); re-deriving a windowed limit here jumps
 			# non-monotonically and caused late braking into the hairpin
@@ -163,7 +165,7 @@ func _update_index() -> void:
 	_index = best
 
 
-func _steering(v_fwd: float) -> float:
+func _steering(v_fwd: float, dt: float) -> float:
 	var n := line.points.size()
 	var look_m := clampf(6.0 + v_fwd * 0.7, 6.0, 30.0)
 	var i := _index
@@ -196,7 +198,7 @@ func _steering(v_fwd: float) -> float:
 	var steer := clampf(delta / maxf(max_steer, 0.01), -1.0, 1.0)
 	# command slew: full lock in ~0.35 s, kills the correction overshoot
 	# slew step scaled by the decision interval keeps the old full-lock time
-	steer = move_toward(_steer_cmd, steer, 3.0 * TICK_DT * float(DECISION_TICKS))
+	steer = move_toward(_steer_cmd, steer, 3.0 * dt * float(_decision_ticks))
 	_steer_cmd = steer
 	if _steer_noise > 0.0:
 		steer = clampf(steer + (_rng.randf() * 2.0 - 1.0) * _steer_noise, -1.0, 1.0)
@@ -225,15 +227,15 @@ func _reachable_speed() -> float:
 
 
 ## Off-track / stuck watchdog: asks the race for a reset.
-func _recovery_tick(v_fwd: float) -> void:
+func _recovery_tick(v_fwd: float, delta: float) -> void:
 	var center_d := track.points[_index].distance_to(car.global_transform.origin)
 	var half_width := track.widths[_index] * 0.5
 	if center_d > half_width + 4.0:
-		_offtrack_seconds += TICK_DT
+		_offtrack_seconds += delta
 	else:
 		_offtrack_seconds = 0.0
 	if v_fwd < 1.5 and not frozen:
-		_stuck_seconds += TICK_DT
+		_stuck_seconds += delta
 	else:
 		_stuck_seconds = 0.0
 	# 0.7.0: snappier race recovery — a car pinned against a wall must not

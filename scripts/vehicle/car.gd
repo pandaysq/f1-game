@@ -5,10 +5,10 @@ extends RigidBody3D
 ## Emitted when R (reset) was requested and the car needs a track reference.
 signal reset_requested
 ## Body origin sits at wheel-attach plane height; center of mass is offset
-## down per vehicle.json. Fixed 120 Hz tick. All constants come from
-## assets/data/vehicle.json. See docs/PHYSICS.md for formulas and units.
+## down per vehicle.json. The physics step comes from delta (60 or 120 Hz).
+## All constants come from assets/data/vehicle.json. See docs/PHYSICS.md
+## for formulas and units.
 
-const TICK_DT := 1.0 / 120.0
 const KERB_DECAY_PER_S := 3.0
 
 ## Set by tests / replay code to drive the car deterministically.
@@ -206,16 +206,16 @@ func _ready() -> void:
 	max_contacts_reported = 4
 
 
-func _physics_process(_delta: float) -> void:
-	sim_time += TICK_DT
-	kerb_level = maxf(kerb_level - KERB_DECAY_PER_S * TICK_DT, 0.0)
+func _physics_process(delta: float) -> void:
+	sim_time += delta
+	kerb_level = maxf(kerb_level - KERB_DECAY_PER_S * delta, 0.0)
 	var input := _gather_input()
-	_update_steering(input)
-	_step_wheels(input)
+	_update_steering(input, delta)
+	_step_wheels(input, delta)
 	_apply_aero()
-	_apply_nitro(input)
+	_apply_nitro(input, delta)
 	_apply_assists(input)
-	_update_visual_wheels()
+	_update_visual_wheels(delta)
 
 
 # ---------------------------------------------------------------- input
@@ -238,13 +238,13 @@ func _gather_input() -> Dictionary:
 	return input
 
 
-func _update_steering(input: Dictionary) -> void:
+func _update_steering(input: Dictionary, delta: float) -> void:
 	var speed := linear_velocity.length()
 	var max_angle := _max_steer_angle(speed)
 	if bool(assists_on.get("steering_assist", false)):
 		max_angle = lerpf(max_angle, max_angle * 0.5, _steer_gain * clampf(speed / 60.0, 0.0, 1.0))
 	var target := float(input.get("steer", 0.0)) * max_angle
-	var rate := _steer_rate * TICK_DT
+	var rate := _steer_rate * delta
 	steering_angle = move_toward(steering_angle, target, rate)
 
 
@@ -256,7 +256,7 @@ func _max_steer_angle(speed: float) -> float:
 # ---------------------------------------------------------------- wheels
 
 
-func _step_wheels(input: Dictionary) -> void:
+func _step_wheels(input: Dictionary, delta: float) -> void:
 	var throttle := float(input.get("throttle", 0.0))
 	var brake := float(input.get("brake", 0.0))
 	var space := get_world_3d().direct_space_state
@@ -304,7 +304,7 @@ func _step_wheels(input: Dictionary) -> void:
 		if rear_slip > tc_start:
 			target_cut = clampf((rear_slip - tc_start) / 0.15, 0.0, 1.0) * (1.0 - tc_min)
 		var slew := float(_assist_params.get("tc_slew_per_s", 8.0))
-		_tc_cut = move_toward(_tc_cut, target_cut, slew * TICK_DT)
+		_tc_cut = move_toward(_tc_cut, target_cut, slew * delta)
 		drive_torque *= 1.0 - _tc_cut
 
 	# engine braking (0.7.0): closed-throttle engine drag on the driven
@@ -359,7 +359,7 @@ func _step_wheels(input: Dictionary) -> void:
 
 		var relax := float(_tires.get("relaxation_length_m", 0.15))
 		var tau := relax / maxf(absf(v_forward), 0.5)
-		var alpha := clampf(TICK_DT / maxf(tau, 0.001), 0.02, 1.0)
+		var alpha := clampf(delta / maxf(tau, 0.001), 0.02, 1.0)
 		var ss_slip_ratio := (wheel_spin[i] * wheel_radius - v_forward) / maxf(absf(v_forward), 1.0)
 		var ss_slip_angle := atan2(v_side, maxf(absf(v_forward), 1.0))
 		_slip_lon_state[i] = lerpf(_slip_lon_state[i], ss_slip_ratio, alpha)
@@ -387,7 +387,7 @@ func _step_wheels(input: Dictionary) -> void:
 			fz,
 			slip_ratio,
 			slip_angle,
-			TICK_DT,
+			delta,
 			_tires,
 			TyreCompound.wear_mult(compound, track_wetness, _tires),
 		)
@@ -407,11 +407,11 @@ func _step_wheels(input: Dictionary) -> void:
 			net_torque -= signf(wheel_spin[i]) * engine_brake * 0.5
 		net_torque -= signf(wheel_spin[i]) * this_brake
 		net_torque -= float(_tires.get("spin_damp_nms", 1.2)) * wheel_spin[i]
-		wheel_spin[i] += net_torque / spin_inertia * TICK_DT
+		wheel_spin[i] += net_torque / spin_inertia * delta
 		if (
 			brake > 0.0
 			and drive_torque == 0.0
-			and absf(wheel_spin[i]) < this_brake / spin_inertia * TICK_DT
+			and absf(wheel_spin[i]) < this_brake / spin_inertia * delta
 		):
 			wheel_spin[i] = 0.0
 		apply_force(forward * fx + side * fy, contact - global_transform.origin)
@@ -558,7 +558,7 @@ static func nitro_tank_step(left: float, active: bool, delta: float, cfg: Dictio
 ## Boost thrust while nitro is held and the tank has charge. AI cars never
 ## request nitro, so this is a pure player tool (and the RaceAudio nitro
 ## loop keys off nitro_active).
-func _apply_nitro(input: Dictionary) -> void:
+func _apply_nitro(input: Dictionary, delta: float) -> void:
 	var capacity := nitro_capacity()
 	if capacity <= 0.0:
 		nitro_active = false
@@ -566,7 +566,7 @@ func _apply_nitro(input: Dictionary) -> void:
 	var speed := linear_velocity.length()
 	var pressed := bool(input.get("nitro", false))
 	nitro_active = pressed and nitro_left > 0.0 and speed >= _nitro_min_speed
-	nitro_left = nitro_tank_step(nitro_left, nitro_active, TICK_DT, _nitro_cfg)
+	nitro_left = nitro_tank_step(nitro_left, nitro_active, delta, _nitro_cfg)
 	if nitro_active:
 		apply_central_force(-global_transform.basis.z * _nitro_thrust)
 
@@ -624,7 +624,7 @@ func _apply_assists(_input: Dictionary) -> void:
 # ---------------------------------------------------------------- visual
 
 
-func _update_visual_wheels() -> void:
+func _update_visual_wheels(delta: float) -> void:
 	var container := get_node_or_null("Visuals")
 	if container == null:
 		return
@@ -639,7 +639,7 @@ func _update_visual_wheels() -> void:
 			holder.rotation.y = -steering_angle
 		var axle := holder.get_node_or_null("Axle") as Node3D
 		if axle != null:
-			axle.rotation.x = wrapf(axle.rotation.x - wheel_spin[i] * TICK_DT, -PI, PI)
+			axle.rotation.x = wrapf(axle.rotation.x - wheel_spin[i] * delta, -PI, PI)
 
 
 func _wheel_radius() -> float:

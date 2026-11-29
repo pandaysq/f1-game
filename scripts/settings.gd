@@ -75,6 +75,7 @@ func _ready() -> void:
 		# can raise it in settings (0.10.2 fps triage)
 		quality = "low"
 	apply_quality()
+	apply_frame_pacing()
 	apply_volumes()
 	print(
 		(
@@ -145,6 +146,20 @@ func apply_quality() -> void:
 		_:
 			viewport.msaa_3d = Viewport.MSAA_DISABLED
 			viewport.scaling_3d_scale = 0.85
+
+
+## Desktop frame pacing (0.10.3 FPS fix): on some Windows OpenGL drivers
+## (AMD 30.0.13044.0 on the QA laptop) wglSwapBuffers blocks for three
+## vblanks even when the frame is ready — a 2.4 ms probe scene is presented
+## at 20 FPS. Disable vsync on desktop and cap to the monitor refresh
+## instead; mobile keeps the platform compositor vsync. Measured on the QA
+## laptop: probe 20 FPS -> 60 FPS capped (327-474 FPS uncapped).
+func apply_frame_pacing() -> void:
+	if not OS.has_feature("pc") or DisplayServer.get_name() == "headless":
+		return
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	var hz := DisplayServer.screen_get_refresh_rate()
+	Engine.max_fps = int(round(hz)) if hz >= 30.0 else 60
 
 
 ## Max draw distance of directional-light shadow cascades (audit: mobile

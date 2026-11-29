@@ -5,7 +5,6 @@ extends Node3D
 ## Time Trial (phase 1) stays available: APEX_MODE=tt — with a best-lap ghost
 ## and track limits. APEX_TRACK env overrides the saved track choice.
 
-const TICK_DT := 1.0 / 120.0
 const RACE_CONFIG_PATH := "res://assets/data/race_config.json"
 const ENVIRONMENT_MODEL_PATH := "res://assets/models/environment/endurance_run.glb"
 ## Track margin beyond the road edge that still counts as "on track" (kerbs).
@@ -83,6 +82,14 @@ var _bench_proc_samples: Array[float] = []
 
 func _ready() -> void:
 	Settings.apply_quality()
+	# 0.10.3 FPS fix: the 120 Hz vehicle/AI hot path saturates weak desktop
+	# CPUs (8-car race: ~7 FPS on the QA laptop, physics-bound). The low
+	# preset runs the sim at 60 Hz — all game code uses the physics delta —
+	# and caps catch-up so a slow frame cannot spiral into 8 physics ticks
+	# per frame. Medium/high keep the 120 Hz sim.
+	var low := Settings.quality == "low"
+	Engine.physics_ticks_per_second = 60 if low else 120
+	Engine.max_physics_steps_per_frame = 2 if low else 4
 	_pick_track()
 	var mode := OS.get_environment("APEX_MODE")
 	if mode.is_empty():
@@ -118,30 +125,6 @@ func _ready() -> void:
 	for light in _find_all(self, "DirectionalLight3D"):
 		(light as DirectionalLight3D).directional_shadow_max_distance = shadow_dist
 	debug_overlay.visible = OS.get_environment("APEX_DEBUG") == "1"
-	if Settings.show_fps:
-		_fps_label = Label.new()
-		_fps_label.text = "-- FPS"
-		_fps_label.add_theme_font_size_override("font_size", 16)
-		_fps_label.modulate = Color(1, 1, 1, 0.75)
-		_fps_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-		_fps_label.offset_left = -140.0
-		_fps_label.offset_right = -16.0
-		_fps_label.offset_top = 10.0
-		_fps_label.offset_bottom = 34.0
-		_fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		add_child(_fps_label)
-	if Settings.show_fps:
-		_fps_label = Label.new()
-		_fps_label.text = "-- FPS"
-		_fps_label.add_theme_font_size_override("font_size", 16)
-		_fps_label.modulate = Color(1, 1, 1, 0.75)
-		_fps_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-		_fps_label.offset_left = -140.0
-		_fps_label.offset_right = -16.0
-		_fps_label.offset_top = 10.0
-		_fps_label.offset_bottom = 34.0
-		_fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		add_child(_fps_label)
 	if Settings.show_fps:
 		_fps_label = Label.new()
 		_fps_label.text = "-- FPS"
@@ -351,9 +334,9 @@ func _setup_time_trial() -> void:
 func _physics_process(delta: float) -> void:
 	if _mode == "tt":
 		if tt_session != null and not cars.is_empty():
-			tt_session.update(cars[0].global_transform.origin, TICK_DT)
-			_update_feedback(TICK_DT)
-			_update_ghost_recording(TICK_DT)
+			tt_session.update(cars[0].global_transform.origin, delta)
+			_update_feedback(delta)
+			_update_ghost_recording(delta)
 		return
 	_update_race(delta)
 
@@ -397,15 +380,15 @@ func _update_race(delta: float) -> void:
 		state["pos"] = cars[i].global_transform.origin
 		state["forward"] = -cars[i].global_transform.basis.z
 		state["speed"] = cars[i].linear_velocity.length()
-	session.update(_race_states, TICK_DT)
+	session.update(_race_states, delta)
 
 	for i in range(cars.size()):
 		cars[i].aero_wake_df = session.wake_df(i)
 		cars[i].aero_wake_drag = session.wake_drag(i)
 		if i == 0:
 			_update_player_drs()
-	_update_feedback(TICK_DT)
-	_update_track_limits(TICK_DT)
+	_update_feedback(delta)
+	_update_track_limits(delta)
 	if not _race_over and not session.classification.is_empty():
 		_race_over = true
 		Sfx.finish()
@@ -590,16 +573,6 @@ func _on_camera_mode_changed(label: String) -> void:
 func _process(delta: float) -> void:
 	if _bench_left > 0.0:
 		_bench_tick(delta)
-	if _fps_label != null:
-		var now_ms := Time.get_ticks_msec()
-		if now_ms >= _fps_next_ms:
-			_fps_next_ms = now_ms + 500
-			_fps_label.text = "%d FPS" % Engine.get_frames_per_second()
-	if _fps_label != null:
-		var now_ms := Time.get_ticks_msec()
-		if now_ms >= _fps_next_ms:
-			_fps_next_ms = now_ms + 500
-			_fps_label.text = "%d FPS" % Engine.get_frames_per_second()
 	if _fps_label != null:
 		var now_ms := Time.get_ticks_msec()
 		if now_ms >= _fps_next_ms:
