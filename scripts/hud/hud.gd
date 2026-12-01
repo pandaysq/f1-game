@@ -22,6 +22,7 @@ var _message_box: HBoxContainer
 var _message_icon: TextureRect
 var _message_label: Label
 var _message_sub: Label
+var _message_tween: Tween
 var _hud_next_ms := 0  # per-frame HUD refresh gate (0.10.2, ~15 Hz)
 
 
@@ -176,8 +177,13 @@ func attach_context(track: TrackData, limits: TrackLimits) -> void:
 	add_child(_minimap)
 
 
-## Center-top flash message: optional icon + text + dim sub-line.
+## Center-top flash message: optional icon + text + dim sub-line. Fades out
+## completely so the last message does not hang over the track.
 func show_message(message: String, icon_name: String = "", sub: String = "") -> void:
+	if _message_tween != null and _message_tween.is_valid():
+		_message_tween.kill()
+	_message_box.visible = true
+	_message_box.modulate = Color.WHITE
 	_message_label.text = message
 	_message_sub.text = sub
 	_message_sub.visible = not sub.is_empty()
@@ -185,8 +191,11 @@ func show_message(message: String, icon_name: String = "", sub: String = "") -> 
 	if not icon_name.is_empty():
 		_message_icon.texture = UiIcons.texture(icon_name)
 	_message_label.modulate = Color(1.0, 0.9, 0.2)
-	var tween := create_tween()
-	tween.tween_property(_message_label, "modulate", Color.WHITE, 2.0)
+	_message_tween = create_tween()
+	_message_tween.tween_property(_message_label, "modulate", Color.WHITE, 1.6)
+	_message_tween.tween_interval(0.8)
+	_message_tween.tween_property(_message_box, "modulate:a", 0.0, 0.35)
+	_message_tween.tween_callback(func() -> void: _message_box.visible = false)
 
 
 func show_invalid_lap() -> void:

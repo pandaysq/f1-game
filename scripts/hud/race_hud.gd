@@ -35,6 +35,7 @@ var _message_box: HBoxContainer
 var _message_icon: TextureRect
 var _message_label: Label
 var _message_sub: Label
+var _message_tween: Tween
 var _standings_box: VBoxContainer
 var _standings_rows: Dictionary = {}  # car_index -> {pos, gap} labels
 var _last_order: Array = []
@@ -257,7 +258,7 @@ func _update_aero() -> void:
 ## Overtake badge: dim slab, yellow when armed, green while boosting; the
 ## thin bar is the remaining 0.5 MJ battery.
 func _update_overtake() -> void:
-	var state := 2 if _car.overtake_active else (1 if _session.overtake_available(_car_index) else 0)
+	var state := 2 if _car.overtake_active else (1 if _car.overtake_ready() else 0)
 	if state != _ot_state:
 		_ot_state = state
 		var sb: StyleBoxFlat = _ot_badge.get_theme_stylebox("panel")
@@ -416,7 +417,9 @@ func attach_minimap(track: TrackData, cars: Array) -> void:
 	add_child(_minimap)
 
 
-## Center-top flash message: optional icon + text + dim sub-line.
+## Center-top flash message: optional icon + text + dim sub-line. The whole
+## box fades out afterwards: before 0.12.1 the last message ("GO!", "CAMERA")
+## stayed on screen for the rest of the race.
 func show_message(
 	message: String,
 	icon_name: String = "",
@@ -424,6 +427,10 @@ func show_message(
 	icon_color: Color = Color.WHITE,
 	flash: Color = Color(1.0, 0.9, 0.2)
 ) -> void:
+	if _message_tween != null and _message_tween.is_valid():
+		_message_tween.kill()
+	_message_box.visible = true
+	_message_box.modulate = Color.WHITE
 	_message_label.text = message
 	_message_sub.text = sub
 	_message_sub.visible = not sub.is_empty()
@@ -432,8 +439,11 @@ func show_message(
 		_message_icon.texture = UiIcons.texture(icon_name)
 		_message_icon.modulate = icon_color
 	_message_label.modulate = flash
-	var tween := create_tween()
-	tween.tween_property(_message_label, "modulate", Color.WHITE, 2.0)
+	_message_tween = create_tween()
+	_message_tween.tween_property(_message_label, "modulate", Color.WHITE, 1.6)
+	_message_tween.tween_interval(0.8)
+	_message_tween.tween_property(_message_box, "modulate:a", 0.0, 0.35)
+	_message_tween.tween_callback(func() -> void: _message_box.visible = false)
 
 
 ## Track-limits feedback (0.6.0): "TRACK LIMITS 1/3" flashes, third cut

@@ -129,7 +129,11 @@ var _aero_modes: Dictionary = {}
 var _overtake_capacity_mj := 0.5
 var _overtake_thrust := 1200.0
 var _overtake_min_speed := 30.0
-var _overtake_regen := 0.012
+var _overtake_regen_brake := 0.08
+var _overtake_regen_coast := 0.004
+# Re-arm threshold: without it an empty battery held on a straight would
+# re-fire every few ticks, stuttering the boost and the HUD badge.
+var _overtake_restart_mj := 0.01
 var _aero_straight_time := 0.0
 var _stability_yaw_gain := 2.5
 var _stability_damper_gain := 5000.0
@@ -205,7 +209,11 @@ func _ready() -> void:
 	_overtake_capacity_mj = float(ot_cfg.get("energy_mj", 0.5))
 	_overtake_thrust = float(ot_cfg.get("extra_thrust_n", 1200.0))
 	_overtake_min_speed = float(ot_cfg.get("min_speed_mps", 30.0))
-	_overtake_regen = float(ot_cfg.get("regen_mj_per_s", 0.012))
+	# The MGU-K harvests mostly under braking; a small trickle keeps the
+	# battery from staying empty after a long straight without stops.
+	var legacy_regen := float(ot_cfg.get("regen_mj_per_s", 0.004))
+	_overtake_regen_brake = float(ot_cfg.get("regen_brake_mj_per_s", 0.08))
+	_overtake_regen_coast = float(ot_cfg.get("regen_coast_mj_per_s", legacy_regen))
 
 	powertrain = Powertrain.new(data)
 	nitro_left = nitro_capacity()
@@ -268,7 +276,7 @@ func _physics_process(delta: float) -> void:
 	_update_aero_mode(input, delta)
 	_apply_aero()
 	_apply_nitro(input, delta)
-	_apply_overtake(delta)
+	_apply_overtake(input, delta)
 	_apply_assists(input)
 	_update_visual_wheels(delta)
 
@@ -675,14 +683,17 @@ func _update_aero_mode(input: Dictionary, delta: float) -> void:
 		aero_mode = "corner"
 
 
-## Overtake Mode: spend the 0.5 MJ battery as extra thrust. The race director
-## only requests it when a car is within one second, so the tank cannot be
-## used as a free straight-line boost.
-func _apply_overtake(delta: float) -> void:
+## Overtake Mode (0.12.1): spend the 0.5 MJ battery as extra thrust whenever
+## the driver asks and the car is fast enough. The race engineer no longer
+## gates the player on a one-second gap; braking recharges the MGU-K.
+func _apply_overtake(input: Dictionary, delta: float) -> void:
 	var speed := linear_velocity.length()
+	var enough_charge := (
+		overtake_active or overtake_left_mj > _overtake_restart_mj
+	)
 	var can_boost := (
 		overtake_requested
-		and overtake_left_mj > 0.0001
+		and enough_charge
 		and speed >= _overtake_min_speed
 	)
 	overtake_active = can_boost
@@ -692,7 +703,18 @@ func _apply_overtake(delta: float) -> void:
 			overtake_left_mj - _overtake_thrust * speed / 1_000_000.0 * delta, 0.0
 		)
 	else:
-		overtake_left_mj = minf(overtake_left_mj + _overtake_regen * delta, _overtake_capacity_mj)
+		# Brake pressure drives the MGU-K harvest; light throttle/coasting
+		# only trickles. An empty battery must recover the re-arm threshold
+		# before the boost fires again, so holding the button does not
+		# produce a stuttering micro-boost.
+		var brake := clampf(float(input.get("brake", 0.0)), 0.0, 1.0)
+		var regen := lerpf(_overtake_regen_coast, _overtake_regen_brake, brake)
+		overtake_left_mj = minf(overtake_left_mj + regen * delta, _overtake_capacity_mj)
+
+
+## True when the battery and speed allow a boost (HUD/button feedback).
+func overtake_ready() -> bool:
+	return overtake_left_mj > _overtake_restart_mj and linear_velocity.length() >= _overtake_min_speed
 
 
 ## Battery charge fraction 0..1 (HUD bar).

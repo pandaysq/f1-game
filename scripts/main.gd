@@ -619,12 +619,13 @@ func _update_ai_context() -> void:
 		driver.target_offset_m = desired
 
 
-## Player Overtake Mode (0.12.0): the race director grants it within one
-## second of the car ahead; the driver holds E / circle to spend the battery.
+## Player Overtake Mode (0.12.1): the battery is always the player's to spend
+## while the car is fast enough; no one-second gap or track zone. AI keeps its
+## attack-window rule so it does not waste charge in clean air.
 ## Active aero itself is automatic, so there is no manual wing button.
 func _update_player_overtake() -> void:
 	var car := cars[0]
-	var available := session.overtake_available(0) and session.started and not _race_over
+	var available := session.started and not _race_over
 	car.overtake_requested = (
 		available and (Input.is_action_pressed("overtake") or _touch_overtake)
 	)
