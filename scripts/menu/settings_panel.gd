@@ -6,6 +6,7 @@ extends Control
 
 var _on_changed: Callable
 var _quality_buttons: Array[Button] = []
+var _touch_buttons: Array[Button] = []
 
 
 func _init(on_changed: Callable) -> void:
@@ -46,6 +47,14 @@ func _init(on_changed: Callable) -> void:
 	box.add_child(_spacer(4))
 	box.add_child(_section("GRAPHICS QUALITY"))
 	box.add_child(_quality_row())
+	if (
+		DisplayServer.is_touchscreen_available()
+		or OS.has_feature("mobile")
+		or OS.get_environment("APEX_TOUCH") == "1"
+	):
+		box.add_child(_spacer(4))
+		box.add_child(_section("TOUCH CONTROLS"))
+		box.add_child(_touch_size_row())
 	box.add_child(_spacer(4))
 	box.add_child(_section("AUDIO"))
 	for key in ["master", "music", "sfx"]:
@@ -141,3 +150,30 @@ func _pick_quality(preset: String) -> void:
 		_quality_buttons[i].button_pressed = _quality_buttons[i].text == preset.to_upper()
 	if _on_changed.is_valid():
 		_on_changed.call()
+
+
+## 0.11.1: touch button size preference. The actual pixel sizes still adapt
+## to the screen in TouchControls; this only biases them up or down.
+func _touch_size_row() -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var labels := ["SMALL", "NORMAL", "LARGE"]
+	for i in range(Settings.TOUCH_SCALES.size()):
+		var value: float = float(Settings.TOUCH_SCALES[i])
+		var b := F1Theme.button(labels[i], 20, Vector2(150, 50))
+		b.toggle_mode = true
+		b.button_pressed = absf(Settings.touch_scale - value) < 0.01
+		b.focus_mode = Control.FOCUS_NONE
+		b.pressed.connect(_pick_touch_scale.bind(value))
+		_touch_buttons.append(b)
+		row.add_child(b)
+	return row
+
+
+func _pick_touch_scale(value: float) -> void:
+	Settings.touch_scale = value
+	Settings.save_settings()
+	for i in range(_touch_buttons.size()):
+		_touch_buttons[i].button_pressed = absf(
+			Settings.touch_scale - float(Settings.TOUCH_SCALES[i])
+		) < 0.01

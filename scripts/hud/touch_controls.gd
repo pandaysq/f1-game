@@ -1,19 +1,25 @@
 class_name TouchControls
 extends CanvasLayer
-## On-screen controls (0.4.0): F1-styled round buttons composed from
-## Kenney Mobile Controls (CC0) + game-icons.net NOS bottle (CC BY 3.0),
-## textures in assets/ui/controls. Steering arrows bottom-left, brake +
-## throttle pedals and the nitro bottle bottom-right, pause top-right.
-## TouchScreenButtons map to InputMap actions so the car reads them exactly
-## like keyboard input. Visible on touch devices; APEX_TOUCH=1 forces them
-## on for desktop QA screenshots.
+## On-screen controls (0.4.0; responsive layout 0.11.1): F1-styled round
+## buttons composed from Kenney Mobile Controls (CC0) + game-icons.net NOS
+## bottle (CC BY 3.0), textures in assets/ui/controls. Steering arrows
+## bottom-left, brake + throttle pedals and the nitro bottle bottom-right,
+## pause top-right. TouchScreenButtons map to InputMap actions so the car
+## reads them exactly like keyboard input. Visible on touch devices;
+## APEX_TOUCH=1 forces them on for desktop QA screenshots.
+##
+## 0.11.1: the layout is computed from the visible viewport instead of a
+## fixed 1280x720 grid. Buttons scale with the short screen side, stay off
+## the edges, respect the display safe area (notches/gesture bars), and the
+## centre gap is reserved for REV/RESET so nothing overlaps on 16:9, 20:9
+## or 4:3 screens. Settings.touch_scale adds a player preference on top.
 
 signal pause_pressed
 ## 0.10.5 driving helpers: return the car to the track and toggle reverse.
 signal reset_pressed
 signal reverse_pressed
 
-const BTN_SIZE := 256.0  # texture size
+const BTN_SIZE := 256.0  # source texture size
 
 # texture paths per action: [normal, pressed]
 const TEXTURES := {
@@ -26,30 +32,23 @@ const TEXTURES := {
 	"nitro": ["res://assets/ui/controls/btn_nitro.png", "res://assets/ui/controls/btn_nitro_p.png"],
 }
 
-# anchor fractions of the visible rect (x, y of the button center)
-const LAYOUT := {
-	"steer_left": Vector2(0.065, 0.80),
-	"steer_right": Vector2(0.185, 0.80),
-	"brake": Vector2(0.735, 0.80),
-	"throttle": Vector2(0.865, 0.74),
-	"nitro": Vector2(0.875, 0.575),
-}
+## Layout targets. All sizes are derived from the short side of the safe
+## area, not from a fixed pixel grid: 720 -> ~194 px main buttons, a 20:9
+## phone gets ~155 px, a tablet is capped at 235 px.
+const BUTTON_FRACTION := 0.27
+## Keep this much free between the steering and pedal groups so the centre
+## HUD (speed/gear) stays clear on narrow landscape screens.
+const MIN_CENTER_GAP := 160.0
+const MAX_BUTTON := 235.0
+const MIN_BUTTON := 44.0
 
 var _buttons: Dictionary = {}
 var _pause_button: TextureButton
 var _reset_button: Button
 var _reverse_button: Button
-var _layout_next_ms := 0  # layout gate (0.10.2): buttons move on resize only
-
-# Text action buttons (0.10.5): fractions of the visible rect + base sizes.
-const ACTION_LAYOUT := {
-	"reverse": Vector2(0.62, 0.86),
-	"reset": Vector2(0.5, 0.94),
-}
-const ACTION_SIZE := {
-	"reverse": Vector2(82, 56),
-	"reset": Vector2(112, 52),
-}
+var _layout_next_ms := 0  # layout gate (0.10.2): recompute on resize only
+var _last_rect := Vector2.ZERO
+var _last_safe := Rect2()
 
 
 func _ready() -> void:
@@ -79,13 +78,16 @@ func _ready() -> void:
 	add_child(_pause_button)
 
 	_reverse_button = _action_button("REV", 17)
+	_reverse_button.z_index = 10
 	_reverse_button.pressed.connect(func() -> void: reverse_pressed.emit())
 	add_child(_reverse_button)
 	_reset_button = _action_button("RESET", 16)
+	_reset_button.z_index = 10
 	_reset_button.pressed.connect(func() -> void: reset_pressed.emit())
 	add_child(_reset_button)
-	_layout_action_buttons(Vector2(1280, 720), 1.0)
-	_layout_pause(Vector2(1280, 720))
+
+	_layout_now()
+	get_viewport().size_changed.connect(_layout_now)
 
 
 func _process(_delta: float) -> void:
@@ -93,48 +95,158 @@ func _process(_delta: float) -> void:
 	if now_ms < _layout_next_ms:
 		return
 	_layout_next_ms = now_ms + 250
+	_layout_now()
+
+
+## Recompute every control from the current viewport rect. Cheap: only runs
+## when the rect or the safe area actually changes (plus the 4 Hz poll, which
+## catches Android insets that change without a viewport resize).
+func _layout_now() -> void:
 	var rect := _visible_rect()
-	var scale := clampf(rect.y / 720.0, 0.72, 1.15)
-	for action in _buttons:
-		var b: TouchScreenButton = _buttons[action]
-		var center: Vector2 = LAYOUT[action]
-		b.scale = Vector2(scale, scale)
-		b.position = (
-			Vector2(center.x * rect.x, center.y * rect.y) - Vector2.ONE * BTN_SIZE * scale * 0.5
-		)
-	_layout_action_buttons(rect, scale)
-	_layout_pause(rect)
+	if rect.x <= 1.0 or rect.y <= 1.0:
+		return
+	var safe := _safe_rect(rect)
+	if rect.is_equal_approx(_last_rect) and safe.is_equal_approx(_last_safe):
+		return
+	_last_rect = rect
+	_last_safe = safe
+
+	var short := minf(safe.size.x, safe.size.y)
+	var user_scale := _user_scale()
+	var margin := clampf(short * 0.028, 8.0, 26.0)
+	var gap := clampf(short * 0.018, 6.0, 16.0)
+	# Keep the middle of the bottom strip clear for the speed/gear HUD. If
+	# a narrow screen cannot fit that plus two thumbs on each side, shrink
+	# the round buttons instead of letting the groups overlap. The reserve
+	# stays fixed: scaling it with the preference made LARGE buttons
+	# smaller than NORMAL on a width-limited 4:3 screen.
+	var max_d := (safe.size.x - 2.0 * margin - 2.0 * gap - MIN_CENTER_GAP) / 4.0
+	var d := minf(short * BUTTON_FRACTION * user_scale, max_d)
+	d = clampf(d, MIN_BUTTON, MAX_BUTTON)
+
+	var steer_y := safe.end.y - margin - d * 0.5
+	var left_x := safe.position.x + margin + d * 0.5
+	var right_x := left_x + d + gap
+	_place_round("steer_left", Vector2(left_x, steer_y), d)
+	_place_round("steer_right", Vector2(right_x, steer_y), d)
+
+	var pedal_y := safe.end.y - margin - d * 0.5
+	var throttle_x := safe.end.x - margin - d * 0.5
+	var brake_x := throttle_x - d - gap
+	_place_round("throttle", Vector2(throttle_x, pedal_y), d)
+	_place_round("brake", Vector2(brake_x, pedal_y), d)
+
+	var nitro_d := clampf(d * 0.72, 48.0, 170.0)
+	_place_round(
+		"nitro",
+		Vector2(throttle_x, pedal_y - d * 0.5 - gap - nitro_d * 0.5),
+		nitro_d
+	)
+
+	_layout_action_buttons(safe, short, margin, gap, brake_x, d, user_scale)
+	_layout_pause(safe, short, margin)
+
+
+func _place_round(action: String, center: Vector2, diameter: float) -> void:
+	var b: TouchScreenButton = _buttons[action]
+	var s := diameter / BTN_SIZE
+	b.scale = Vector2(s, s)
+	b.position = center - Vector2(diameter, diameter) * 0.5
+
+
+## REV / RESET stack above the brake pedal, where the right thumb already
+## lives. The previous centre placement covered the speed/gear HUD on a
+## phone; keeping the centre clear also leaves the race view unobstructed.
+func _layout_action_buttons(
+	safe: Rect2,
+	short: float,
+	margin: float,
+	gap: float,
+	brake_x: float,
+	d: float,
+	user_scale: float
+) -> void:
+	if _reverse_button == null or _reset_button == null:
+		return
+	var action_h := clampf(short * 0.078 * user_scale, 44.0, 62.0)
+	var action_w := clampf(d * 0.95, 92.0, 150.0)
+	var action_gap := clampf(short * 0.014, 6.0, 14.0)
+	var font_size := int(round(clampf(action_h * 0.32, 14.0, 20.0)))
+	# Bottom edge sits one gap above the brake pedal; RESET goes above REV.
+	var stack_bottom := safe.end.y - margin - d - gap
+	var rev_y := stack_bottom - action_h * 0.5
+	var reset_y := rev_y - action_h - action_gap
+	_place_action(_reverse_button, Vector2(brake_x, rev_y), Vector2(action_w, action_h), font_size)
+	_place_action(_reset_button, Vector2(brake_x, reset_y), Vector2(action_w, action_h), font_size)
+
+
+func _place_action(b: Button, center: Vector2, size: Vector2, font_size: int) -> void:
+	b.scale = Vector2.ONE
+	b.add_theme_font_size_override("font_size", font_size)
+	# Set the minimum before the size: the factory starts with a larger
+	# placeholder minimum, and assigning `size` first would clamp it there.
+	b.custom_minimum_size = size
+	b.size = size
+	b.position = center - b.size * 0.5
 
 
 ## Small F1-styled text button for touch-only actions (REV / RESET).
 func _action_button(label: String, font_size: int) -> Button:
-	var size: Vector2 = ACTION_SIZE["reverse" if label == "REV" else "reset"]
-	var b := F1Theme.button(label, font_size, size)
-	b.size = size
+	var b := F1Theme.button(label, font_size, Vector2.ONE)
+	b.size = Vector2(82, 54)
 	b.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	b.focus_mode = Control.FOCUS_NONE
+	b.clip_text = true
 	b.modulate = Color(1, 1, 1, 0.86)
 	return b
 
 
-func _layout_action_buttons(rect: Vector2, scale: float) -> void:
-	if _reverse_button == null or _reset_button == null:
-		return
-	_place_action_button(_reverse_button, ACTION_LAYOUT["reverse"], ACTION_SIZE["reverse"], rect, scale)
-	_place_action_button(_reset_button, ACTION_LAYOUT["reset"], ACTION_SIZE["reset"], rect, scale)
-
-
-func _place_action_button(
-	b: Button, center: Vector2, size: Vector2, rect: Vector2, scale: float
-) -> void:
-	b.scale = Vector2(scale, scale)
-	b.position = Vector2(center.x * rect.x, center.y * rect.y) - size * scale * 0.5
+func _layout_pause(safe: Rect2, short: float, margin: float) -> void:
+	var pause_d := clampf(short * 0.082 * _user_scale(), 44.0, 76.0)
+	_pause_button.scale = Vector2.ONE
+	# Minimum first: the previous size is a floor until it is replaced.
+	_pause_button.custom_minimum_size = Vector2(pause_d, pause_d)
+	_pause_button.size = Vector2(pause_d, pause_d)
+	_pause_button.position = Vector2(safe.end.x - margin - pause_d, safe.position.y + margin)
 
 
 func _visible_rect() -> Vector2:
 	return get_viewport().get_visible_rect().size
 
 
-func _layout_pause(rect: Vector2) -> void:
-	_pause_button.position = Vector2(rect.x - 76.0, 20.0)
-	_pause_button.size = Vector2(56, 56)
+## Safe drawing area, in viewport coordinates. On phones this keeps buttons
+## out of notches and gesture bars; on desktop it is simply the full rect.
+## Insets are capped at 8% so a broken/zero safe-area report cannot collapse
+## the controls into the middle of the screen.
+func _safe_rect(rect: Vector2) -> Rect2:
+	var out := Rect2(Vector2.ZERO, rect)
+	if not (OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()):
+		return out
+	var screen := DisplayServer.screen_get_size()
+	if screen.x <= 0 or screen.y <= 0:
+		return out
+	var safe := DisplayServer.get_display_safe_area()
+	if safe.size.x <= 0 or safe.size.y <= 0:
+		return out
+	var l := clampf(float(safe.position.x) / float(screen.x), 0.0, 0.08)
+	var t := clampf(float(safe.position.y) / float(screen.y), 0.0, 0.08)
+	var r := clampf(float(screen.x - safe.end.x) / float(screen.x), 0.0, 0.08)
+	var b := clampf(float(screen.y - safe.end.y) / float(screen.y), 0.0, 0.08)
+	return Rect2(
+		Vector2(l * rect.x, t * rect.y), Vector2((1.0 - l - r) * rect.x, (1.0 - t - b) * rect.y)
+	)
+
+
+## Player preference from Settings (0.11.1), read through the scene tree so
+## this script still compiles standalone in --check-only (no autoload).
+func _user_scale() -> float:
+	var loop := Engine.get_main_loop() as SceneTree
+	if loop == null:
+		return 1.0
+	var settings := loop.root.get_node_or_null("Settings")
+	if settings == null:
+		return 1.0
+	var value: Variant = settings.get("touch_scale")
+	if typeof(value) == TYPE_FLOAT or typeof(value) == TYPE_INT:
+		return clampf(float(value), 0.8, 1.25)
+	return 1.0

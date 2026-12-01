@@ -59,6 +59,12 @@ var race: Dictionary = {
 ## Haptic feedback on touch devices (crash, nitro pulse, green flag).
 var vibration: bool = true
 
+## Touch control size multiplier (0.11.1): 0.85 small, 1.0 normal,
+## 1.15 large. TouchControls derives the actual button sizes from the
+## screen and multiplies them by this preference.
+const TOUCH_SCALES := [0.85, 1.0, 1.15]
+var touch_scale: float = 1.0
+
 ## FPS chip in the race HUD (device fps testing, 0.10.2).
 var show_fps: bool = true
 
@@ -95,6 +101,7 @@ func save_settings() -> void:
 	for key in race:
 		cf.set_value("race", key, race[key])
 	cf.set_value("game", "vibration", vibration)
+	cf.set_value("game", "touch_scale", touch_scale)
 	cf.set_value("game", "show_fps", show_fps)
 	var err := cf.save(SAVE_PATH)
 	if err != OK:
@@ -124,6 +131,9 @@ func load_settings() -> void:
 	if not TyreCompound.is_valid(str(race.get("tyre", "slick"))):
 		race["tyre"] = TyreCompound.DEFAULT_COMPOUND
 	vibration = bool(cf.get_value("game", "vibration", vibration))
+	var touch_pref: Variant = cf.get_value("game", "touch_scale", touch_scale)
+	if typeof(touch_pref) == TYPE_FLOAT or typeof(touch_pref) == TYPE_INT:
+		touch_scale = clampf(float(touch_pref), 0.8, 1.25)
 	show_fps = bool(cf.get_value("game", "show_fps", show_fps))
 
 
