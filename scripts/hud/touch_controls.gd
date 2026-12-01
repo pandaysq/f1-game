@@ -13,11 +13,16 @@ extends CanvasLayer
 ## the edges, respect the display safe area (notches/gesture bars), and the
 ## centre gap is reserved for REV/RESET so nothing overlaps on 16:9, 20:9
 ## or 4:3 screens. Settings.touch_scale adds a player preference on top.
+## 0.12.0: the OT (Overtake Mode) button sits above the nitro bottle.
 
 signal pause_pressed
 ## 0.10.5 driving helpers: return the car to the track and toggle reverse.
 signal reset_pressed
 signal reverse_pressed
+## 0.12.0 Overtake Mode: hold to spend the battery while the race director
+## allows an attack (the HUD shows when it is armed).
+signal overtake_pressed
+signal overtake_released
 
 const BTN_SIZE := 256.0  # source texture size
 
@@ -46,6 +51,8 @@ var _buttons: Dictionary = {}
 var _pause_button: TextureButton
 var _reset_button: Button
 var _reverse_button: Button
+var _overtake_button: Button
+var _overtake_enabled := true
 var _layout_next_ms := 0  # layout gate (0.10.2): recompute on resize only
 var _last_rect := Vector2.ZERO
 var _last_safe := Rect2()
@@ -85,9 +92,32 @@ func _ready() -> void:
 	_reset_button.z_index = 10
 	_reset_button.pressed.connect(func() -> void: reset_pressed.emit())
 	add_child(_reset_button)
+	# Hold-to-boost: button_down/up mirror a held key, so releasing the
+	# finger stops the battery drain immediately.
+	_overtake_button = _action_button("OT", 17)
+	_overtake_button.z_index = 10
+	_overtake_button.button_down.connect(
+		func() -> void:
+			if _overtake_enabled:
+				overtake_pressed.emit()
+	)
+	_overtake_button.button_up.connect(func() -> void: overtake_released.emit())
+	add_child(_overtake_button)
 
 	_layout_now()
 	get_viewport().size_changed.connect(_layout_now)
+
+
+## Race mode enables Overtake; solo Time Trial hides the button and releases
+## any held press so the car cannot keep boosting after a mode switch.
+func set_overtake_enabled(enabled: bool) -> void:
+	if _overtake_enabled == enabled:
+		return
+	_overtake_enabled = enabled
+	if _overtake_button != null:
+		_overtake_button.visible = enabled
+	if not enabled:
+		overtake_released.emit()
 
 
 func _process(_delta: float) -> void:
@@ -137,13 +167,11 @@ func _layout_now() -> void:
 	_place_round("brake", Vector2(brake_x, pedal_y), d)
 
 	var nitro_d := clampf(d * 0.72, 48.0, 170.0)
-	_place_round(
-		"nitro",
-		Vector2(throttle_x, pedal_y - d * 0.5 - gap - nitro_d * 0.5),
-		nitro_d
-	)
+	var nitro_y := pedal_y - d * 0.5 - gap - nitro_d * 0.5
+	_place_round("nitro", Vector2(throttle_x, nitro_y), nitro_d)
 
 	_layout_action_buttons(safe, short, margin, gap, brake_x, d, user_scale)
+	_layout_overtake(short, throttle_x, nitro_y - nitro_d * 0.5, gap, user_scale)
 	_layout_pause(safe, short, margin)
 
 
@@ -178,6 +206,21 @@ func _layout_action_buttons(
 	var reset_y := rev_y - action_h - action_gap
 	_place_action(_reverse_button, Vector2(brake_x, rev_y), Vector2(action_w, action_h), font_size)
 	_place_action(_reset_button, Vector2(brake_x, reset_y), Vector2(action_w, action_h), font_size)
+
+
+## OT pill directly above the nitro bottle, right under the thumb that
+## already works the throttle. Hidden outside race mode (Time Trial).
+func _layout_overtake(
+	short: float, center_x: float, nitro_top: float, gap: float, user_scale: float
+) -> void:
+	if _overtake_button == null:
+		return
+	var action_h := clampf(short * 0.078 * user_scale, 44.0, 62.0)
+	var action_w := clampf(short * 0.34 * user_scale, 92.0, 150.0)
+	var font_size := int(round(clampf(action_h * 0.32, 14.0, 20.0)))
+	var center_y := nitro_top - gap - action_h * 0.5
+	_place_action(_overtake_button, Vector2(center_x, center_y), Vector2(action_w, action_h), font_size)
+	_overtake_button.visible = _overtake_enabled
 
 
 func _place_action(b: Button, center: Vector2, size: Vector2, font_size: int) -> void:

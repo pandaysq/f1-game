@@ -3,7 +3,7 @@ extends Node
 ## Drives a Car along a RacingLine with a SpeedProfile (Phase 2).
 ## Pure-pursuit steering + reachable-speed controller (brake-limited
 ## against the profile ahead). Deterministic per seed. The race session
-## injects per-tick context: frozen (grid/countdown), drs_available,
+## injects per-tick context: frozen (grid/countdown), overtake_available,
 ## target_offset (overtake side). Emits reset_requested when the car is
 ## off-track or stuck; the race resets it.
 
@@ -29,7 +29,7 @@ var difficulty: Dictionary = {}
 
 ## race-injected context (defaults keep the driver running free)
 var frozen: bool = false
-var drs_available: bool = false
+var overtake_available: bool = false
 ## Overtake/defend offset request from the race director, metres relative to
 ## the racing line (+ = right of travel). The driver slews toward it.
 var target_offset_m: float = 0.0
@@ -154,8 +154,16 @@ func _physics_process(delta: float) -> void:
 		_input_buffer["throttle"] = 0.0
 		_input_buffer["brake"] = 0.0
 	car.external_input = _input_buffer
-	# AI opens DRS whenever rules allow; shuts it under braking
-	car.drs_active = drs_available and not frozen and _input_buffer["brake"] < 0.2
+	# Active aero itself is automatic in Car. Overtake Mode spends the 0.5 MJ
+	# battery only when the race director says a pass is on and the car is in
+	# Straight Mode; boosting mid-corner would just light up the rear tyres.
+	car.overtake_requested = (
+		overtake_available
+		and not frozen
+		and _input_buffer["brake"] < 0.2
+		and car.aero_mode == "straight"
+		and car.overtake_left_mj > 0.02
+	)
 
 
 func _forward_speed() -> float:

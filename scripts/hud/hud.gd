@@ -13,6 +13,7 @@ var _minimap: MiniMap
 
 var _speed_label: Label
 var _gear_label: Label
+var _aero_label: Label
 var _lap_label: Label
 var _time_label: Label
 var _best_label: Label
@@ -62,6 +63,10 @@ func _init(car: Car, session: TimeTrial) -> void:
 	_gear_label = _hud_label(34, "black", F1Theme.YELLOW)
 	_gear_label.text = "N"
 	unit_box.add_child(_gear_label)
+	# 0.12.0 active aero indicator (automatic Corner/Straight switch).
+	_aero_label = _hud_label(13, "semibold", F1Theme.TEXT_DIM)
+	_aero_label.text = "CORNER"
+	unit_box.add_child(_aero_label)
 
 	# top-right timing panel: current + best + last as icon+time rows
 	var timing := PanelContainer.new()
@@ -143,6 +148,10 @@ func _process(_delta: float) -> void:
 	var speed_kmh := _car.linear_velocity.length() * 3.6
 	_speed_label.text = "%d" % int(speed_kmh)
 	_gear_label.text = "R" if _car.powertrain.gear == 0 else str(_car.powertrain.gear)
+	_aero_label.text = "STRAIGHT" if _car.aero_mode == "straight" else "CORNER"
+	_aero_label.add_theme_color_override(
+		"font_color", Color(0.3, 1.0, 0.5) if _car.aero_mode == "straight" else F1Theme.TEXT_DIM
+	)
 	var lap_time_text := _session.format_time(_session.current_lap_time)
 	if _track_limits != null and not _track_limits.lap_valid():
 		lap_time_text += "  INVALID"

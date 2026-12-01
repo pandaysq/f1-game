@@ -14,9 +14,9 @@
       "legend": {"mu_eff": 1.4, "pace": 1.0, "steer_noise": 0.0, "aggression": 0.9}
     }
   },
-  "drs": {
+  "overtake": {
     "enabled": true,
-    "min_speed_mps": 60.0,
+    "min_speed_mps": 40.0,
     "gap_to_car_ahead_s": 1.0
   }
 }

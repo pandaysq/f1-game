@@ -1,9 +1,9 @@
 class_name RaceSession
 extends RefCounted
 ## Offline race session (Phase 2): grid start, per-car lap counting and
-## positions, DRS availability rules, aero wake (dirty air / slipstream)
-## computation, finish classification. Pure logic — fed car states each
-## physics tick, so it is unit-testable without a running scene.
+## positions, Overtake Mode availability (2026 rules), aero wake (dirty air /
+## slipstream) computation, finish classification. Pure logic — fed car states
+## each physics tick, so it is unit-testable without a running scene.
 
 signal lap_completed(car_index: int, lap_time: float)
 signal race_finished(classification: Array)
@@ -41,8 +41,7 @@ var _max_progress_since_line: Array[float] = []
 var _last_positions: Array = []
 var _wake_df: Array[float] = []
 var _wake_drag: Array[float] = []
-var _drs_zone: Array[bool] = []
-var _drs_available: Array[bool] = []
+var _overtake_available: Array[bool] = []
 var _cars_ahead: Array[int] = []  # nearest car ahead on track, -1 none
 var _progress_hint: Array[int] = []  # last known centerline index per car (audit A1)
 var _tick := 0  # ticks since the green flag, drives the decimation gates
@@ -78,10 +77,8 @@ func _init(p_track: TrackData, p_config: Dictionary, p_car_count: int) -> void:
 	_wake_df.fill(0.0)
 	_wake_drag.resize(car_count)
 	_wake_drag.fill(0.0)
-	_drs_zone.resize(car_count)
-	_drs_zone.fill(false)
-	_drs_available.resize(car_count)
-	_drs_available.fill(false)
+	_overtake_available.resize(car_count)
+	_overtake_available.fill(false)
 	_cars_ahead.resize(car_count)
 	_cars_ahead.fill(-1)
 	speeds.resize(car_count)
@@ -153,7 +150,7 @@ func update(car_states: Array, delta: float) -> void:
 		_update_wakes(car_states)
 	if _tick % _ahead_every == 1:
 		_update_ahead()
-	_update_drs(car_states)
+	_update_overtake(car_states)
 	if not classification.is_empty():
 		return
 	var all_done := true
@@ -274,44 +271,29 @@ func _update_wakes(car_states: Array) -> void:
 			_wake_df[i] = maxf(_wake_df[i], f_dirty)
 
 
-## DRS rules: enabled + in a zone + above min speed + within gap_s of the
-## car ahead on track. Availability per car, activation is the driver's.
-func _update_drs(car_states: Array) -> void:
-	var drs: Dictionary = config.get("drs", {})
-	var enabled := bool(drs.get("enabled", false))
-	var min_speed := float(drs.get("min_speed_mps", 60.0))
-	var gap_s := float(drs.get("gap_to_car_ahead_s", 1.0))
-	var n := track.point_count()
+## Overtake Mode rules (F1 2026): enabled + above min speed + within gap_s
+## of the car ahead. No DRS zones: active aero is always available, Overtake
+## is energy the driver spends when close enough to attack. Availability per
+## car; activation is the driver's.
+func _update_overtake(car_states: Array) -> void:
+	var ot: Dictionary = config.get("overtake", config.get("drs", {}))
+	var enabled := bool(ot.get("enabled", true))
+	var min_speed := float(ot.get("min_speed_mps", 40.0))
+	var gap_s := float(ot.get("gap_to_car_ahead_s", 1.0))
 	var count := mini(car_count, car_states.size())
 	for i in range(count):
-		_drs_zone[i] = false
-		_drs_available[i] = false
+		_overtake_available[i] = false
 		if not enabled or finished[i]:
 			continue
-		var me: Dictionary = car_states[i]
-		var speed := float(me.get("speed", 0.0))
+		var speed := float((car_states[i] as Dictionary).get("speed", 0.0))
 		if speed < min_speed:
 			continue
-		var p := progress[i]
-		if p < 0.0:
-			continue
-		var in_zone := false
-		for zone in track.drs_zones:
-			var a := float(int(zone.get("start_index", 0))) / float(n)
-			var b := float(int(zone.get("end_index", 0))) / float(n)
-			if p >= a and p <= b:
-				in_zone = true
-				break
-		_drs_zone[i] = in_zone
-		if not in_zone:
-			continue
-		# gap to the car ahead along the track
 		var ahead := _cars_ahead[i]
 		if ahead < 0:
 			continue
 		var dist := _distance_ahead(ahead, i)
 		var gap := dist / maxf(speed, 5.0)
-		_drs_available[i] = gap <= gap_s
+		_overtake_available[i] = gap <= gap_s
 
 
 ## Distance along the lap from car i to car ahead (forward, wraps).
@@ -460,9 +442,16 @@ func wake_drag(i: int) -> float:
 	return _wake_drag[i]
 
 
+func overtake_available(i: int) -> bool:
+	return _overtake_available[i]
+
+
+## Legacy 0.11 API: DRS became Overtake Mode in 0.12.0. Kept for the existing
+## phase-2 test harness and older callers.
 func drs_available(i: int) -> bool:
-	return _drs_available[i]
+	return overtake_available(i)
 
 
+## Legacy 0.11 API: Overtake no longer requires a track zone.
 func drs_in_zone(i: int) -> bool:
-	return _drs_zone[i]
+	return overtake_available(i)

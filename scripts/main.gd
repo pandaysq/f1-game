@@ -1,7 +1,7 @@
 extends Node3D
 ## Main scene: loads the selected track (race setup 0.6.0), spawns the player
 ## car + 7 AI cars, runs the offline race session (grid start, countdown,
-## positions, DRS rules, aero wake) and wires camera / HUD / touch controls.
+## positions, Overtake Mode, aero wake) and wires camera / HUD / touch controls.
 ## Time Trial (phase 1) stays available: APEX_MODE=tt — with a best-lap ghost
 ## and track limits. APEX_TRACK env overrides the saved track choice.
 
@@ -53,6 +53,7 @@ var _countdown_total := 3.0
 var _lights_shown := 0
 var _race_over := false
 var _prev_nitro := false
+var _touch_overtake := false
 var _reset_ready_ms := 0
 ## Recovery teleport distance ahead of the nearest centerline point: long
 ## enough that R visibly puts the car back on track (the old code selected
@@ -288,6 +289,8 @@ func _setup_race() -> void:
 	touch.pause_pressed.connect(func() -> void: pause_menu.toggle())
 	touch.reset_pressed.connect(_reset_car)
 	touch.reverse_pressed.connect(_reverse_player)
+	touch.overtake_pressed.connect(func() -> void: _touch_overtake = true)
+	touch.overtake_released.connect(func() -> void: _touch_overtake = false)
 	race_audio = RaceAudio.new(cars[0])
 	add_child(race_audio)
 	nitro_fx = NitroFx.new()
@@ -326,11 +329,14 @@ func _setup_time_trial() -> void:
 	hud.attach_context(track, track_limits)
 	var touch := TouchControls.new()
 	add_child(touch)
+	touch.set_overtake_enabled(false)  # solo Time Trial: no car to attack
 	pause_menu = PauseMenu.new()
 	add_child(pause_menu)
 	touch.pause_pressed.connect(func() -> void: pause_menu.toggle())
 	touch.reset_pressed.connect(_reset_car)
 	touch.reverse_pressed.connect(_reverse_player)
+	touch.overtake_pressed.connect(func() -> void: _touch_overtake = true)
+	touch.overtake_released.connect(func() -> void: _touch_overtake = false)
 	race_audio = RaceAudio.new(car)
 	add_child(race_audio)
 	nitro_fx = NitroFx.new()
@@ -401,7 +407,7 @@ func _update_race(delta: float) -> void:
 		cars[i].aero_wake_df = session.wake_df(i)
 		cars[i].aero_wake_drag = session.wake_drag(i)
 		if i == 0:
-			_update_player_drs()
+			_update_player_overtake()
 	_update_feedback(delta)
 	_update_track_limits(delta)
 	if not _race_over and not session.classification.is_empty():
@@ -565,9 +571,9 @@ func _fake_race_result() -> void:
 	print("[race] fake result shown (APEX_FAKE_RESULT)")
 
 
-## Per-tick AI race context (0.11.0): DRS, overtake side, traffic braking.
-## The drivers themselves only know their own line; this is the race
-## director's view of the pack.
+## Per-tick AI race context (0.11.0; Overtake in 0.12.0): attack window,
+## overtake side, traffic braking. The drivers themselves only know their own
+## line; this is the race director's view of the pack.
 func _update_ai_context() -> void:
 	if session == null or track == null or ai_line == null:
 		return
@@ -576,7 +582,7 @@ func _update_ai_context() -> void:
 		if i >= cars.size():
 			break
 		var driver := drivers[j]
-		driver.drs_available = session.drs_available(i) and not _race_over
+		driver.overtake_available = session.overtake_available(i) and not _race_over
 		driver.traffic_brake = 0.0
 		var desired := driver.base_offset_m
 		var ahead := session.ahead_of(i)
@@ -613,11 +619,14 @@ func _update_ai_context() -> void:
 		driver.target_offset_m = desired
 
 
-func _update_player_drs() -> void:
+## Player Overtake Mode (0.12.0): the race director grants it within one
+## second of the car ahead; the driver holds E / circle to spend the battery.
+## Active aero itself is automatic, so there is no manual wing button.
+func _update_player_overtake() -> void:
 	var car := cars[0]
-	var available := session.drs_available(0) and session.started and not _race_over
-	car.drs_active = (
-		available and Input.is_action_pressed("drs") and car.linear_velocity.length() > 1.0
+	var available := session.overtake_available(0) and session.started and not _race_over
+	car.overtake_requested = (
+		available and (Input.is_action_pressed("overtake") or _touch_overtake)
 	)
 
 

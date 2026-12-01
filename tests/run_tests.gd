@@ -85,7 +85,7 @@ func _test_config() -> void:
 		"reset_car",
 		"toggle_camera",
 		"toggle_debug",
-		"drs",
+		"overtake",
 		"pause_game",
 	]
 	for action in required:
@@ -895,7 +895,7 @@ func _test_race_logic() -> void:
 		)
 	)
 	drs_session.update(states, 1.0 / 120.0)
-	_check(drs_session.drs_available(0), "DRS available close behind in a zone")
+	_check(drs_session.overtake_available(0), "Overtake available close behind at speed")
 	_check(drs_session.wake_df(0) > 0.0, "dirty air factor positive behind a car")
 	_check(drs_session.wake_drag(0) > 0.0, "slipstream factor positive behind a car")
 	var far_states: Array = [
@@ -911,7 +911,7 @@ func _test_race_logic() -> void:
 		},
 	]
 	drs_session.update(far_states, 1.0 / 120.0)
-	_check(not drs_session.drs_available(0), "DRS not available with a big gap")
+	_check(not drs_session.overtake_available(0), "Overtake not available with a big gap")
 
 	# wake: solo car gets none (checked after the far-apart update)
 	var solo := RaceSession.new(track, config, 1)
@@ -941,10 +941,13 @@ func _evaluate_aero(driver: Node) -> void:
 	elif scenario == "aero_drs":
 		var clean: float = _results.get("aero_clean", 0.0)
 		# 0.7.0 rolling resistance shifted both scenarios down, so the absolute
-		# straight-end delta shrank; require a strictly positive DRS gain
+		# straight-end delta shrank; require a strictly positive Straight Mode gain
 		_check(
 			d.telemetry[d.telemetry.size() - 1] > clean + 0.1,
-			"DRS raises top speed (%.1f vs %.1f m/s)" % [d.telemetry[d.telemetry.size() - 1], clean]
+			(
+				"Straight Mode raises top speed (%.1f vs %.1f m/s)"
+				% [d.telemetry[d.telemetry.size() - 1], clean]
+			)
 		)
 
 

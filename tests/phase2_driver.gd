@@ -90,6 +90,9 @@ func _tick_aero() -> void:
 		"shift_down": false,
 	}
 	car.external_input = input
+	# Scripted comparison runs keep the wing fixed: aero_clean and aero_wake
+	# stay in Corner Mode (the baseline), aero_drs forces Straight Mode.
+	car.aero_auto = false
 	if scenario == "aero_wake":
 		car.aero_wake_drag = 1.0
 		car.aero_wake_df = 1.0

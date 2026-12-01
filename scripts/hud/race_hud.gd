@@ -1,8 +1,8 @@
 class_name RaceHud
 extends CanvasLayer
 ## Race HUD (0.9.0 restyle): F1-TV-look UI — position tower with the driver
-## tag chip, DRS badge, tyre icon row, compound + weather chips (0.10.0),
-## speed+gear strip, live standings
+## tag chip, active-aero + overtake badges (0.12.0), tyre icon row, compound +
+## weather chips (0.10.0), speed+gear strip, live standings
 ## tower with per-driver bar colors and 3-letter tags, start lights, icon
 ## flash messages and a proper race-result screen. "///" text separators and
 ## AI<N> labels are gone: DriverRoster names every grid slot, F1Theme.sep
@@ -18,9 +18,14 @@ var _weather := "dry"
 
 var _pos_label: Label
 var _lap_label: Label
-var _drs_badge: PanelContainer
-var _drs_label: Label
-var _drs_state := -1
+var _aero_badge: PanelContainer
+var _aero_label: Label
+var _aero_state := ""
+var _ot_badge: PanelContainer
+var _ot_label: Label
+var _ot_bar: ProgressBar
+var _ot_state := -1
+var _ot_frac := -1.0
 var _tyre_icon: TextureRect
 var _tyre_icon_name := ""
 var _tyre_label: Label
@@ -81,19 +86,51 @@ func _init(
 	var status_row := HBoxContainer.new()
 	status_row.add_theme_constant_override("separation", 14)
 	tower_box.add_child(status_row)
-	_drs_badge = PanelContainer.new()
-	var drs_style := StyleBoxFlat.new()
-	drs_style.bg_color = Color(0.36, 0.36, 0.4, 0.7)
-	drs_style.skew = Vector2(-0.35, 0)
-	drs_style.content_margin_left = 12.0
-	drs_style.content_margin_right = 12.0
-	drs_style.content_margin_top = 2.0
-	drs_style.content_margin_bottom = 2.0
-	_drs_badge.add_theme_stylebox_override("panel", drs_style)
-	status_row.add_child(_drs_badge)
-	_drs_label = _styled_label(16, "bold", Color(1, 1, 1, 0.45))
-	_drs_label.text = "DRS"
-	_drs_badge.add_child(_drs_label)
+	# Active aero badge: CORNER (loaded) / STRAIGHT (low drag) — automatic.
+	_aero_badge = PanelContainer.new()
+	var aero_style := StyleBoxFlat.new()
+	aero_style.bg_color = Color(0.36, 0.36, 0.4, 0.7)
+	aero_style.skew = Vector2(-0.35, 0)
+	aero_style.content_margin_left = 12.0
+	aero_style.content_margin_right = 12.0
+	aero_style.content_margin_top = 2.0
+	aero_style.content_margin_bottom = 2.0
+	_aero_badge.add_theme_stylebox_override("panel", aero_style)
+	status_row.add_child(_aero_badge)
+	_aero_label = _styled_label(16, "bold", Color(1, 1, 1, 0.45))
+	_aero_label.text = "CORNER"
+	_aero_badge.add_child(_aero_label)
+	# Overtake badge with the 0.5 MJ battery bar: dim = no attack window,
+	# yellow = armed, green = boosting.
+	_ot_badge = PanelContainer.new()
+	var ot_style := StyleBoxFlat.new()
+	ot_style.bg_color = Color(0.36, 0.36, 0.4, 0.7)
+	ot_style.skew = Vector2(-0.35, 0)
+	ot_style.content_margin_left = 10.0
+	ot_style.content_margin_right = 10.0
+	ot_style.content_margin_top = 2.0
+	ot_style.content_margin_bottom = 3.0
+	_ot_badge.add_theme_stylebox_override("panel", ot_style)
+	status_row.add_child(_ot_badge)
+	var ot_box := VBoxContainer.new()
+	ot_box.add_theme_constant_override("separation", 2)
+	_ot_badge.add_child(ot_box)
+	_ot_label = _styled_label(14, "bold", Color(1, 1, 1, 0.45))
+	_ot_label.text = "OT"
+	ot_box.add_child(_ot_label)
+	_ot_bar = ProgressBar.new()
+	_ot_bar.show_percentage = false
+	_ot_bar.max_value = 1.0
+	_ot_bar.custom_minimum_size = Vector2(46, 4)
+	var ot_bar_bg := StyleBoxFlat.new()
+	ot_bar_bg.bg_color = Color(1, 1, 1, 0.14)
+	ot_bar_bg.set_corner_radius_all(2)
+	_ot_bar.add_theme_stylebox_override("background", ot_bar_bg)
+	var ot_bar_fill := StyleBoxFlat.new()
+	ot_bar_fill.bg_color = Color(1, 1, 1, 0.45)
+	ot_bar_fill.set_corner_radius_all(2)
+	_ot_bar.add_theme_stylebox_override("fill", ot_bar_fill)
+	ot_box.add_child(_ot_bar)
 	var tyre_row := HBoxContainer.new()
 	tyre_row.add_theme_constant_override("separation", 7)
 	status_row.add_child(tyre_row)
@@ -189,7 +226,8 @@ func _process(_delta: float) -> void:
 	_pos_label.text = "P%d" % pos
 	var lap := clampi(_session.laps_completed[_car_index] + 1, 1, _session.total_laps)
 	_lap_label.text = "LAP %d/%d" % [lap, _session.total_laps]
-	_update_drs()
+	_update_aero()
+	_update_overtake()
 	_update_tyre()
 	_update_standings()
 	if _minimap != null:
@@ -199,23 +237,48 @@ func _process(_delta: float) -> void:
 		_minimap.update_positions(positions)
 
 
-## DRS badge: dim slab, yellow "ready", green "open" — broadcast style.
-func _update_drs() -> void:
-	var state := 2 if _car.drs_active else (1 if _session.drs_available(_car_index) else 0)
-	if state == _drs_state:
+## Active aero badge: dim "CORNER", green "STRAIGHT" when the wing is open.
+func _update_aero() -> void:
+	var straight := _car.aero_mode == "straight"
+	var state := "straight" if straight else "corner"
+	if state == _aero_state:
 		return
-	_drs_state = state
-	var sb: StyleBoxFlat = _drs_badge.get_theme_stylebox("panel")
-	match state:
-		1:
-			sb.bg_color = F1Theme.YELLOW
-			_drs_label.add_theme_color_override("font_color", F1Theme.DARK)
-		2:
-			sb.bg_color = Color(0.2, 0.95, 0.35)
-			_drs_label.add_theme_color_override("font_color", F1Theme.DARK)
-		_:
-			sb.bg_color = Color(0.36, 0.36, 0.4, 0.7)
-			_drs_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.45))
+	_aero_state = state
+	_aero_label.text = "STRAIGHT" if straight else "CORNER"
+	var sb: StyleBoxFlat = _aero_badge.get_theme_stylebox("panel")
+	if straight:
+		sb.bg_color = Color(0.2, 0.95, 0.35)
+		_aero_label.add_theme_color_override("font_color", F1Theme.DARK)
+	else:
+		sb.bg_color = Color(0.36, 0.36, 0.4, 0.7)
+		_aero_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.45))
+
+
+## Overtake badge: dim slab, yellow when armed, green while boosting; the
+## thin bar is the remaining 0.5 MJ battery.
+func _update_overtake() -> void:
+	var state := 2 if _car.overtake_active else (1 if _session.overtake_available(_car_index) else 0)
+	if state != _ot_state:
+		_ot_state = state
+		var sb: StyleBoxFlat = _ot_badge.get_theme_stylebox("panel")
+		var fill: StyleBoxFlat = _ot_bar.get_theme_stylebox("fill")
+		match state:
+			1:
+				sb.bg_color = F1Theme.YELLOW
+				_ot_label.add_theme_color_override("font_color", F1Theme.DARK)
+				fill.bg_color = F1Theme.DARK
+			2:
+				sb.bg_color = Color(0.2, 0.95, 0.35)
+				_ot_label.add_theme_color_override("font_color", F1Theme.DARK)
+				fill.bg_color = F1Theme.DARK
+			_:
+				sb.bg_color = Color(0.36, 0.36, 0.4, 0.7)
+				_ot_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.45))
+				fill.bg_color = Color(1, 1, 1, 0.45)
+	var frac := _car.overtake_frac()
+	if absf(frac - _ot_frac) > 0.01:
+		_ot_frac = frac
+		_ot_bar.value = frac
 
 
 ## Tyre readout: wheel icon while fresh, worn icon + color code when used up.

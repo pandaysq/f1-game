@@ -19,11 +19,20 @@ var external_input: Variant = null
 ## Aero context (Phase 2), set each tick by the race session or tests:
 ## - aero_wake_df   0..1 dirty air depth (short range) -> downforce loss
 ## - aero_wake_drag  0..1 slipstream depth (long range) -> drag cut
-## - drs_active     rear wing flap open (activation rules live in race config)
-## Defaults keep Phase 1 clean-air behaviour (all zero).
+## Active aero (0.12.0, F1 2026): Corner Mode keeps both wings loaded,
+## Straight Mode sheds front/rear downforce and drag. The car switches
+## automatically from throttle/brake/steer unless aero_auto is disabled.
 var aero_wake_df: float = 0.0
 var aero_wake_drag: float = 0.0
+var aero_mode: String = "corner"
+var aero_auto: bool = true
+## Legacy 0.2-0.11 flag: true forces Straight Mode in _apply_aero().
 var drs_active: bool = false
+## Overtake Mode (0.12.0): a 0.5 MJ battery spent as extra thrust while the
+## race director says a pass is available. Requested by the driver each tick.
+var overtake_requested: bool = false
+var overtake_active: bool = false
+var overtake_left_mj: float = 0.0
 
 ## Last gathered input dict — audio/HUD read what the driver actually asked
 ## for (nitro state lives here for touch and keyboard alike).
@@ -110,15 +119,18 @@ var _brake_max := 4000.0
 var _brake_bias := 0.58
 var _nitro_min_speed := 2.0
 var _nitro_thrust := 3600.0
-var _wake_drag_cut := 0.45
-var _drs_drag_cut := 0.28
-var _wake_df_loss := 0.3
-var _wake_dirty_rear := 0.7
+var _wake_drag_cut := 0.35
+var _wake_df_loss := 0.12
+var _wake_dirty_rear := 0.8
 var _drag_coeff := 0.48
 var _front_wing_cf := 0.45
 var _rear_wing_cf := 0.55
-var _drs_front_df_cut := 0.0
-var _drs_rear_df_cut := 0.24
+var _aero_modes: Dictionary = {}
+var _overtake_capacity_mj := 0.5
+var _overtake_thrust := 1200.0
+var _overtake_min_speed := 30.0
+var _overtake_regen := 0.012
+var _aero_straight_time := 0.0
 var _stability_yaw_gain := 2.5
 var _stability_damper_gain := 5000.0
 var _stability_torque_max := 5000.0
@@ -167,20 +179,37 @@ func _ready() -> void:
 	_nitro_min_speed = float(_nitro_cfg.get("min_speed_mps", 2.0))
 	_nitro_thrust = float(_nitro_cfg.get("thrust_n", 3600.0))
 	var wake_cfg: Dictionary = _aero.get("wake", {})
-	var drs_cfg: Dictionary = _aero.get("drs", {})
-	_wake_drag_cut = float(wake_cfg.get("drag_cut_max", 0.45))
-	_wake_df_loss = float(wake_cfg.get("downforce_loss_max", 0.3))
-	_wake_dirty_rear = float(wake_cfg.get("dirty_rear_factor", 0.7))
-	_drs_drag_cut = float(drs_cfg.get("drag_cut", 0.28))
-	_drs_front_df_cut = float(drs_cfg.get("front_df_cut", 0.0))
-	_drs_rear_df_cut = float(drs_cfg.get("rear_df_cut", 0.24))
+	_wake_drag_cut = float(wake_cfg.get("drag_cut_max", 0.35))
+	_wake_df_loss = float(wake_cfg.get("downforce_loss_max", 0.12))
+	_wake_dirty_rear = float(wake_cfg.get("dirty_rear_factor", 0.8))
 	_drag_coeff = float(_aero.get("drag_coeff", 0.48))
 	_front_wing_cf = float(_aero.get("front_wing_coeff", 0.45))
 	_rear_wing_cf = float(_aero.get("rear_wing_coeff", 0.55))
 	_stability_yaw_gain = float(_assist_params.get("stability_yaw_gain", 2.5))
+	# Active aero modes: corner is the baseline, straight sheds drag/downforce.
+	# Fall back to the old DRS block when loading a pre-0.12 vehicle.json.
+	var modes_cfg: Dictionary = _aero.get("modes", {})
+	if modes_cfg.is_empty():
+		var drs_cfg: Dictionary = _aero.get("drs", {})
+		modes_cfg = {
+			"corner": {"front": 1.0, "rear": 1.0, "drag": 1.0},
+			"straight":
+			{
+				"front": 1.0 - float(drs_cfg.get("front_df_cut", 0.0)),
+				"rear": 1.0 - float(drs_cfg.get("rear_df_cut", 0.24)),
+				"drag": 1.0 - float(drs_cfg.get("drag_cut", 0.28)),
+			},
+		}
+	_aero_modes = modes_cfg
+	var ot_cfg: Dictionary = _aero.get("overtake", {})
+	_overtake_capacity_mj = float(ot_cfg.get("energy_mj", 0.5))
+	_overtake_thrust = float(ot_cfg.get("extra_thrust_n", 1200.0))
+	_overtake_min_speed = float(ot_cfg.get("min_speed_mps", 30.0))
+	_overtake_regen = float(ot_cfg.get("regen_mj_per_s", 0.012))
 
 	powertrain = Powertrain.new(data)
 	nitro_left = nitro_capacity()
+	overtake_left_mj = _overtake_capacity_mj
 	assists_on = {
 		"auto_gearbox": true,
 		"steering_assist": true,
@@ -236,8 +265,10 @@ func _physics_process(delta: float) -> void:
 		toggle_reverse()
 	_update_steering(input, delta)
 	_step_wheels(input, delta)
+	_update_aero_mode(input, delta)
 	_apply_aero()
 	_apply_nitro(input, delta)
+	_apply_overtake(delta)
 	_apply_assists(input)
 	_update_visual_wheels(delta)
 
@@ -621,29 +652,79 @@ func _apply_nitro(input: Dictionary, delta: float) -> void:
 # ---------------------------------------------------------------- aero
 
 
+## Auto Corner/Straight Mode. Straight needs a sustained full-throttle,
+## straight-ahead run: switching on a single frame would flap the wing at
+## every steering correction on a long straight.
+func _update_aero_mode(input: Dictionary, delta: float) -> void:
+	if not aero_auto:
+		return
+	var speed := linear_velocity.length()
+	var throttle := float(input.get("throttle", 0.0))
+	var brake := float(input.get("brake", 0.0))
+	var steer := absf(float(input.get("steer", 0.0)))
+	var want_straight := throttle > 0.75 and brake < 0.1 and steer < 0.18 and speed > 28.0
+	if want_straight:
+		_aero_straight_time += delta
+	else:
+		_aero_straight_time = 0.0
+	if _aero_straight_time > 0.25:
+		aero_mode = "straight"
+	elif not want_straight:
+		# Corner Mode is the safe default: restore downforce the moment the
+		# driver brakes or turns.
+		aero_mode = "corner"
+
+
+## Overtake Mode: spend the 0.5 MJ battery as extra thrust. The race director
+## only requests it when a car is within one second, so the tank cannot be
+## used as a free straight-line boost.
+func _apply_overtake(delta: float) -> void:
+	var speed := linear_velocity.length()
+	var can_boost := (
+		overtake_requested
+		and overtake_left_mj > 0.0001
+		and speed >= _overtake_min_speed
+	)
+	overtake_active = can_boost
+	if can_boost:
+		apply_central_force(-global_transform.basis.z * _overtake_thrust)
+		overtake_left_mj = maxf(
+			overtake_left_mj - _overtake_thrust * speed / 1_000_000.0 * delta, 0.0
+		)
+	else:
+		overtake_left_mj = minf(overtake_left_mj + _overtake_regen * delta, _overtake_capacity_mj)
+
+
+## Battery charge fraction 0..1 (HUD bar).
+func overtake_frac() -> float:
+	return clampf(overtake_left_mj / maxf(_overtake_capacity_mj, 0.0001), 0.0, 1.0)
+
+
 func _apply_aero() -> void:
 	var velocity := linear_velocity
 	var speed := velocity.length()
 	if speed < 0.1:
 		return
 
-	# slipstream (long-range wake) cuts drag; an open DRS flap adds to it
-	var drag_mult := 1.0 - clampf(aero_wake_drag, 0.0, 1.0) * _wake_drag_cut
-	if drs_active:
-		drag_mult *= 1.0 - _drs_drag_cut
-
+	var straight := aero_mode == "straight" or drs_active
+	var mode: Dictionary = _aero_modes.get("straight" if straight else "corner", {})
+	var mode_front := float(mode.get("front", 1.0))
+	var mode_rear := float(mode.get("rear", 1.0))
+	var mode_drag := float(mode.get("drag", 1.0))
+	# Slipstream (long-range wake) cuts drag; the active wing adds its mode
+	# multiplier on top (Straight Mode sheds both downforce and drag).
+	var drag_mult := (
+		(1.0 - clampf(aero_wake_drag, 0.0, 1.0) * _wake_drag_cut) * mode_drag
+	)
 	var drag_force := _drag_coeff * drag_mult * speed * speed
 	apply_central_force(-velocity.normalized() * drag_force)
-	# wing balance: per-axle downforce applied at the wheel attach points.
+	# Wing balance: per-axle downforce applied at the wheel attach points.
 	# Dirty air hits the front wing first (front loss >= rear -> understeer,
-	# which is stability-friendly); an open DRS flap sheds rear downforce.
+	# which is stability-friendly); 2026-spec loss is ~10-12% total.
 	var dirty_front := clampf(aero_wake_df, 0.0, 1.0) * _wake_df_loss
 	var dirty_rear := dirty_front * _wake_dirty_rear
-	var front_cf := _front_wing_cf * (1.0 - dirty_front)
-	var rear_cf := _rear_wing_cf * (1.0 - dirty_rear)
-	if drs_active:
-		front_cf *= 1.0 - _drs_front_df_cut
-		rear_cf *= 1.0 - _drs_rear_df_cut
+	var front_cf := _front_wing_cf * mode_front * (1.0 - dirty_front)
+	var rear_cf := _rear_wing_cf * mode_rear * (1.0 - dirty_rear)
 
 	var q := speed * speed
 	# local axle offsets from the body origin (wheel attach plane)
@@ -728,6 +809,12 @@ func reset_to(transform: Transform3D) -> void:
 		powertrain.reset()
 	nitro_left = nitro_capacity()
 	nitro_active = false
+	overtake_left_mj = _overtake_capacity_mj
+	overtake_active = false
+	overtake_requested = false
+	drs_active = false
+	aero_mode = "corner"
+	_aero_straight_time = 0.0
 	for i in range(4):
 		wheel_spin[i] = 0.0
 		_slip_lon_state[i] = 0.0
