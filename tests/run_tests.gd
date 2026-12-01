@@ -272,11 +272,14 @@ func _test_vehicle_visuals() -> void:
 	# calibration: body AABB must match the physics reference points
 	var aabb := _body_aabb(body)
 	var bottom := aabb.position.y
-	var mid_z := aabb.get_center().z
+	var axle_mid_z := float(body.get_meta("axle_mid_z", 0.0))
 	_check(
 		absf(bottom - (-0.47)) < 0.03, "body bottom at collision-box level (bottom %.3f)" % bottom
 	)
-	_check(absf(mid_z - (-0.155)) < 0.03, "body axle midpoint matches physics (%.3f)" % mid_z)
+	_check(
+		absf(axle_mid_z - (-0.155)) < 0.03,
+		"body axle midpoint matches physics (%.3f)" % axle_mid_z
+	)
 	_check(aabb.size.x > 1.9, "body covers the track width (%.2f m)" % aabb.size.x)
 	car.free()
 
