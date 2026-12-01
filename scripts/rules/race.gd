@@ -327,6 +327,28 @@ func _distance_ahead(ahead: int, i: int) -> float:
 	return clampf(delta, 0.0, 1.0) * lap_len
 
 
+## Public AI context: the nearest car ahead within 40 m, or -1.
+func ahead_of(i: int) -> int:
+	if i < 0 or i >= _cars_ahead.size():
+		return -1
+	return _cars_ahead[i]
+
+
+## Physical gap along the track to the car ahead [m]; INF when clear.
+func gap_to_ahead_m(i: int) -> float:
+	var ahead := ahead_of(i)
+	if ahead < 0:
+		return INF
+	return _distance_ahead(ahead, i)
+
+
+## Track index nearest to car i (for width/side lookups).
+func track_index_of(i: int) -> int:
+	if i < 0 or i >= progress.size():
+		return 0
+	return clampi(int(progress[i] * float(track.point_count())), 0, track.point_count() - 1)
+
+
 ## Live interval to the car directly ahead in race order, seconds (0.10.0
 ## tower). The race leader and single-car sessions return 0. Both finished:
 ## exact finish-time delta; otherwise distance over the follower's speed

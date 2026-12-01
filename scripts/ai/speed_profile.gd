@@ -23,8 +23,8 @@ static func build(
 	line: RacingLine,
 	vehicle: Dictionary,
 	mu_eff: float,
-	v_top: float = 82.0,
-	power_w: float = 350000.0,
+	v_top: float = 94.0,
+	power_w: float = 380000.0,
 	corner_safety: float = 0.96,
 	brake_mu_eff: float = 1.05,
 	drive_mu_eff: float = 1.0

@@ -740,13 +740,17 @@ func reset_to(transform: Transform3D) -> void:
 	_tc_cut = 0.0
 
 
-## Toggle reverse (0.10.5): allowed only when the car is nearly stopped, so
-## the player cannot slam R at 200 km/h and grenade the gearbox. Auto gearbox
-## stays out of the way while gear == 0 (Powertrain.auto_shift returns).
-func toggle_reverse() -> void:
+## Toggle reverse (0.10.5, widened in 0.11.0): allowed while the car is
+## slow, not only at a dead stop. A 5 m/s threshold covers the usual
+## "rolled a little past the barrier" case; the touch button used to feel
+## dead because the car was still creeping at 3-4 m/s. Returns false when
+## the request was refused so the HUD can explain why.
+## Auto gearbox stays out of the way while gear == 0 (Powertrain.auto_shift).
+func toggle_reverse() -> bool:
 	if powertrain == null:
-		return
+		return false
 	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
-	if absf(forward_speed) > 2.0:
-		return
+	if absf(forward_speed) > 5.0:
+		return false
 	powertrain.toggle_reverse(sim_time)
+	return true

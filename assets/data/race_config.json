@@ -9,9 +9,9 @@
     "default_level": "pro",
     "seed": 1234,
     "levels": {
-      "rookie": {"mu_eff": 0.58, "pace": 0.94, "steer_noise": 0.02},
-      "pro": {"mu_eff": 0.65, "pace": 0.97, "steer_noise": 0.01},
-      "legend": {"mu_eff": 0.72, "pace": 1.0, "steer_noise": 0.0}
+      "rookie": {"mu_eff": 1.0, "pace": 0.9, "steer_noise": 0.02, "aggression": 0.2},
+      "pro": {"mu_eff": 1.2, "pace": 0.96, "steer_noise": 0.01, "aggression": 0.55},
+      "legend": {"mu_eff": 1.4, "pace": 1.0, "steer_noise": 0.0, "aggression": 0.9}
     }
   },
   "drs": {

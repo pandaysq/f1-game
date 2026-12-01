@@ -395,6 +395,7 @@ func _update_race(delta: float) -> void:
 		state["forward"] = -cars[i].global_transform.basis.z
 		state["speed"] = cars[i].linear_velocity.length()
 	session.update(_race_states, delta)
+	_update_ai_context()
 
 	for i in range(cars.size()):
 		cars[i].aero_wake_df = session.wake_df(i)
@@ -562,6 +563,54 @@ func _fake_race_result() -> void:
 	var champ := _record_championship() if _mode == "championship" else {}
 	race_hud.show_results(session.classification, _championship_names(), champ)
 	print("[race] fake result shown (APEX_FAKE_RESULT)")
+
+
+## Per-tick AI race context (0.11.0): DRS, overtake side, traffic braking.
+## The drivers themselves only know their own line; this is the race
+## director's view of the pack.
+func _update_ai_context() -> void:
+	if session == null or track == null or ai_line == null:
+		return
+	for j in range(drivers.size()):
+		var i := j + 1
+		if i >= cars.size():
+			break
+		var driver := drivers[j]
+		driver.drs_available = session.drs_available(i) and not _race_over
+		driver.traffic_brake = 0.0
+		var desired := driver.base_offset_m
+		var ahead := session.ahead_of(i)
+		if ahead >= 0:
+			var gap := session.gap_to_ahead_m(i)
+			var idx := session.track_index_of(i)
+			var side := track.side_at(idx)
+			var ahead_pos := cars[ahead].global_transform.origin
+			var my_pos := cars[i].global_transform.origin
+			var lateral := (ahead_pos - my_pos).dot(side)
+			var speed := cars[i].linear_velocity.length()
+			# Aggressive drivers commit from further back; rookies wait until
+			# they are almost in the gearbox before pulling out.
+			var trigger := lerpf(10.0, 28.0, driver.aggression)
+			if speed > 12.0 and gap < trigger:
+				var pass_dir := 0.0
+				if absf(lateral) > 0.25:
+					pass_dir = -signf(lateral)
+				elif idx >= 0 and idx < ai_line.curvature.size():
+					var k := ai_line.curvature[idx]
+					pass_dir = -signf(k) if absf(k) > 1.0e-5 else -1.0
+				else:
+					pass_dir = -1.0
+				var max_off := maxf(track.widths[idx] * 0.5 - 1.2, 0.4)
+				var line_off := ai_line.offsets[idx] if idx < ai_line.offsets.size() else 0.0
+				var desired_abs := clampf(line_off + pass_dir * 2.4, -max_off, max_off)
+				desired = desired_abs - line_off
+				# Do not drive through the car ahead. Brake only when
+				# directly behind; once alongside, hold the pass.
+				if gap < 5.0 and absf(lateral) < 1.2:
+					driver.traffic_brake = clampf((5.0 - gap) / 4.0, 0.2, 1.0)
+			elif gap < 12.0 and absf(lateral) < 1.2:
+				driver.traffic_brake = clampf((12.0 - gap) / 12.0, 0.1, 0.6)
+		driver.target_offset_m = desired
 
 
 func _update_player_drs() -> void:
@@ -832,8 +881,18 @@ func _reset_car() -> void:
 
 ## Mobile REV button: same path as the keyboard B action.
 func _reverse_player() -> void:
-	if not cars.is_empty():
-		cars[0].toggle_reverse()
+	if cars.is_empty():
+		return
+	if cars[0].toggle_reverse():
+		var msg := "REVERSE" if cars[0].powertrain.gear == 0 else "1ST GEAR"
+		if race_hud != null:
+			race_hud.show_message(msg)
+		elif hud != null:
+			hud.show_message(msg)
+	elif race_hud != null:
+		race_hud.show_message("SLOW DOWN TO REVERSE")
+	elif hud != null:
+		hud.show_message("SLOW DOWN TO REVERSE")
 
 
 ## Dev perf hook: APEX_BENCH=<seconds> (QA only). Optional APEX_TICKS=<n>

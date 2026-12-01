@@ -10,7 +10,7 @@ extends Node
 signal reset_requested
 
 const WHEELBASE_M := 3.1
-const V_TOP_MPS := 82.0
+const V_TOP_MPS := 94.0
 const BRAKE_LOOKAHEAD_M := 70.0
 ## Steering/throttle recompute at 30 Hz — per-tick GDScript AI was the top
 ## CPU cost on phones (0.10.2 fps triage). The tick interval is derived from
@@ -30,11 +30,23 @@ var difficulty: Dictionary = {}
 ## race-injected context (defaults keep the driver running free)
 var frozen: bool = false
 var drs_available: bool = false
+## Overtake/defend offset request from the race director, metres relative to
+## the racing line (+ = right of travel). The driver slews toward it.
 var target_offset_m: float = 0.0
+## 0..1: how early the driver commits to a pass and how much traffic it
+## tolerates before lifting. Set from the difficulty level.
+var aggression: float = 0.5
+## Stable personal line offset so the pack does not drive nose-to-tail on
+## exactly the same rubber.
+var base_offset_m: float = 0.0
+## Race-injected traffic brake (0..1). Applied on top of the speed profile
+## when another car is directly ahead and the driver is not yet alongside.
+var traffic_brake: float = 0.0
 
 var seed_value: int = 0
 
 var _index := 0
+var _offset_cmd := 0.0
 var _searched := false
 var _steer_cmd := 0.0
 var _rng := RandomNumberGenerator.new()
@@ -80,6 +92,11 @@ func setup(
 	_mu_eff = float(difficulty.get("mu_eff", 0.95))
 	_pace = float(difficulty.get("pace", 1.0))
 	_steer_noise = float(difficulty.get("steer_noise", 0.0))
+	aggression = clampf(float(difficulty.get("aggression", 0.5)), 0.0, 1.0)
+	# ±0.6 m personal line, scaled by aggression: a rookie holds the middle,
+	# a legend uses the full width and lines up passes earlier.
+	base_offset_m = _rng.randf_range(-0.6, 0.6) * (0.35 + 0.65 * aggression)
+	_offset_cmd = base_offset_m
 	_mass = float(car.data.get("mass_kg", 750.0))
 	var aero: Dictionary = car.data.get("aero", {})
 	_c_df = float(aero.get("front_wing_coeff", 0.45)) + float(aero.get("rear_wing_coeff", 0.55))
@@ -114,6 +131,10 @@ func _physics_process(delta: float) -> void:
 			var target := profile.at(_index) * _pace
 			var throttle := clampf((target - v_fwd) / 6.0, 0.0, 1.0)
 			var brake := clampf((v_fwd - target) * 0.5, 0.0, 1.0)
+			# Traffic avoidance: lift/brake when the car directly ahead is
+			# slower and the driver is not yet alongside. The race director
+			# supplies the value; it fades once the pass is committed.
+			brake = maxf(brake, clampf(traffic_brake, 0.0, 1.0))
 			# corner power budget: full throttle mid-corner at 25+ m/s trips the
 			# traction limit (combined slip); scale throttle by the unused grip
 			var k_now := absf(line.curvature[_index])
@@ -168,13 +189,17 @@ func _update_index() -> void:
 func _steering(v_fwd: float, dt: float) -> float:
 	var n := line.points.size()
 	var look_m := clampf(6.0 + v_fwd * 0.7, 6.0, 30.0)
+	var desired_offset := base_offset_m + target_offset_m
+	# ~6 m/s lateral slew: decisive enough for a pass, smooth enough not to
+	# twitch the car at 300 km/h.
+	_offset_cmd = move_toward(_offset_cmd, desired_offset, 6.0 * dt * float(_decision_ticks))
 	var i := _index
 	var acc := 0.0
 	while acc < look_m:
 		i = (i + 1) % n
 		acc += line.lengths[(i - 1 + n) % n]
 	var side := track.side_at(i)
-	var target_pos := line.points[i] + side * target_offset_m
+	var target_pos := line.points[i] + side * _offset_cmd
 	var to_target := target_pos - car.global_transform.origin
 	var fwd := -car.global_transform.basis.z
 	var right := car.global_transform.basis.x
@@ -254,6 +279,8 @@ func reset_to_line() -> void:
 	var dir := track.direction_at(_index)
 	var side := track.side_at(_index)
 	var origin := line.points[_index] + Vector3.UP * 0.6
-	if target_offset_m != 0.0:
-		origin += side * clampf(target_offset_m, -4.0, 4.0)
+	var offset := base_offset_m + target_offset_m
+	if absf(offset) > 0.01:
+		origin += side * clampf(offset, -4.0, 4.0)
+	_offset_cmd = base_offset_m
 	car.reset_to(Transform3D(TrackBuilder.alignment_basis(dir), origin))
