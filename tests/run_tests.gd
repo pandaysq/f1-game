@@ -81,6 +81,7 @@ func _test_config() -> void:
 		"nitro",
 		"shift_up",
 		"shift_down",
+		"reverse_gear",
 		"reset_car",
 		"toggle_camera",
 		"toggle_debug",

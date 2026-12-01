@@ -9,6 +9,9 @@ extends CanvasLayer
 ## on for desktop QA screenshots.
 
 signal pause_pressed
+## 0.10.5 driving helpers: return the car to the track and toggle reverse.
+signal reset_pressed
+signal reverse_pressed
 
 const BTN_SIZE := 256.0  # texture size
 
@@ -34,7 +37,19 @@ const LAYOUT := {
 
 var _buttons: Dictionary = {}
 var _pause_button: TextureButton
+var _reset_button: Button
+var _reverse_button: Button
 var _layout_next_ms := 0  # layout gate (0.10.2): buttons move on resize only
+
+# Text action buttons (0.10.5): fractions of the visible rect + base sizes.
+const ACTION_LAYOUT := {
+	"reverse": Vector2(0.62, 0.86),
+	"reset": Vector2(0.5, 0.94),
+}
+const ACTION_SIZE := {
+	"reverse": Vector2(82, 56),
+	"reset": Vector2(112, 52),
+}
 
 
 func _ready() -> void:
@@ -62,6 +77,14 @@ func _ready() -> void:
 	_pause_button.modulate = Color(1, 1, 1, 0.8)
 	_pause_button.pressed.connect(func() -> void: pause_pressed.emit())
 	add_child(_pause_button)
+
+	_reverse_button = _action_button("REV", 17)
+	_reverse_button.pressed.connect(func() -> void: reverse_pressed.emit())
+	add_child(_reverse_button)
+	_reset_button = _action_button("RESET", 16)
+	_reset_button.pressed.connect(func() -> void: reset_pressed.emit())
+	add_child(_reset_button)
+	_layout_action_buttons(Vector2(1280, 720), 1.0)
 	_layout_pause(Vector2(1280, 720))
 
 
@@ -79,7 +102,33 @@ func _process(_delta: float) -> void:
 		b.position = (
 			Vector2(center.x * rect.x, center.y * rect.y) - Vector2.ONE * BTN_SIZE * scale * 0.5
 		)
+	_layout_action_buttons(rect, scale)
 	_layout_pause(rect)
+
+
+## Small F1-styled text button for touch-only actions (REV / RESET).
+func _action_button(label: String, font_size: int) -> Button:
+	var size: Vector2 = ACTION_SIZE["reverse" if label == "REV" else "reset"]
+	var b := F1Theme.button(label, font_size, size)
+	b.size = size
+	b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.focus_mode = Control.FOCUS_NONE
+	b.modulate = Color(1, 1, 1, 0.86)
+	return b
+
+
+func _layout_action_buttons(rect: Vector2, scale: float) -> void:
+	if _reverse_button == null or _reset_button == null:
+		return
+	_place_action_button(_reverse_button, ACTION_LAYOUT["reverse"], ACTION_SIZE["reverse"], rect, scale)
+	_place_action_button(_reset_button, ACTION_LAYOUT["reset"], ACTION_SIZE["reset"], rect, scale)
+
+
+func _place_action_button(
+	b: Button, center: Vector2, size: Vector2, rect: Vector2, scale: float
+) -> void:
+	b.scale = Vector2(scale, scale)
+	b.position = Vector2(center.x * rect.x, center.y * rect.y) - size * scale * 0.5
 
 
 func _visible_rect() -> Vector2:

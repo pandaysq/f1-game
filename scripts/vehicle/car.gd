@@ -45,6 +45,7 @@ var wheel_loads: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var wheel_slip_ratios: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var wheel_slip_angles: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var wheel_fx: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var wheel_fy: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var wheel_vf: Array[float] = [0.0, 0.0, 0.0, 0.0]
 # Kerb rumble intensity 0..1 (smoothed); main.gd maps it to camera shake.
 var kerb_level := 0.0
@@ -59,6 +60,11 @@ var track_wetness := 0.0
 # dynamic (relaxation-length) slip states per wheel
 var _slip_lon_state: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var _slip_lat_state: Array[float] = [0.0, 0.0, 0.0, 0.0]
+# Smoothed visual suspension travel / steering (0.10.5): the raw raycast
+# length changes every physics tick on bumps and kerbs; feeding it straight
+# into WheelHolder.position made the wheels visibly shake ("drunk").
+var _visual_compression: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _visual_steer := 0.0
 
 ## Last suspension-ray length per wheel (audit A2): the per-frame wheel
 ## visuals reuse the physics tick's ray instead of casting four extra
@@ -114,6 +120,16 @@ var _rear_wing_cf := 0.55
 var _drs_front_df_cut := 0.0
 var _drs_rear_df_cut := 0.24
 var _stability_yaw_gain := 2.5
+var _stability_damper_gain := 5000.0
+var _stability_torque_max := 5000.0
+# Grip-aware steering assist (0.10.5): full lock never asks the front axle
+# for more lateral force than the tires can realistically make. Without it
+# the player's raw 0.25 rad at 180 km/h overheats the front slip angle
+# (1.2+ rad measured) and the car plows instead of turning.
+var _wheelbase := 3.1
+var _steer_assist_grip := 0.90
+var _steer_assist_margin := 0.10
+var _steer_assist_min_speed := 8.0
 
 
 func _ready() -> void:
@@ -137,6 +153,11 @@ func _ready() -> void:
 	_steer_top = float(_steer_params.get("top_speed_for_min_rad", 80.0))
 	_steer_rate = float(_steer_params.get("rate_rad_per_s", 4.5))
 	_steer_gain = float(_assist_params.get("steering_assist_speed_gain", 0.35))
+	_steer_assist_grip = float(_steer_params.get("assist_grip_fraction", 0.90))
+	_steer_assist_margin = float(_steer_params.get("assist_slip_margin_rad", 0.10))
+	_steer_assist_min_speed = float(_steer_params.get("assist_min_speed_mps", 8.0))
+	_stability_damper_gain = float(_assist_params.get("stability_damper_gain", 5000.0))
+	_stability_torque_max = float(_assist_params.get("stability_torque_max_nm", 5000.0))
 	_susp_rest = float(_susp.get("rest_length_m", 0.25))
 	_susp_spring = float(_susp.get("spring_rate_n_per_m", 120000.0))
 	_susp_damper = float(_susp.get("damper_n_s_per_m", 8000.0))
@@ -169,6 +190,7 @@ func _ready() -> void:
 	}
 
 	var wheelbase := float(data.get("wheelbase_m", 3.1))
+	_wheelbase = wheelbase
 	# CG to front axle distance = wheelbase * (1 - front load fraction)
 	var half_front := wheelbase * (1.0 - float(data.get("weight_distribution_front", 0.45)))
 	var half_rear := wheelbase - half_front
@@ -210,6 +232,8 @@ func _physics_process(delta: float) -> void:
 	sim_time += delta
 	kerb_level = maxf(kerb_level - KERB_DECAY_PER_S * delta, 0.0)
 	var input := _gather_input()
+	if bool(input.get("reverse", false)):
+		toggle_reverse()
 	_update_steering(input, delta)
 	_step_wheels(input, delta)
 	_apply_aero()
@@ -233,6 +257,7 @@ func _gather_input() -> Dictionary:
 			"nitro": Input.is_action_pressed("nitro"),
 			"shift_up": Input.is_action_just_pressed("shift_up"),
 			"shift_down": Input.is_action_just_pressed("shift_down"),
+			"reverse": Input.is_action_just_pressed("reverse_gear"),
 		}
 	last_input = input
 	return input
@@ -242,7 +267,7 @@ func _update_steering(input: Dictionary, delta: float) -> void:
 	var speed := linear_velocity.length()
 	var max_angle := _max_steer_angle(speed)
 	if bool(assists_on.get("steering_assist", false)):
-		max_angle = lerpf(max_angle, max_angle * 0.5, _steer_gain * clampf(speed / 60.0, 0.0, 1.0))
+		max_angle = _assisted_steer_angle(speed, max_angle)
 	var target := float(input.get("steer", 0.0)) * max_angle
 	var rate := _steer_rate * delta
 	steering_angle = move_toward(steering_angle, target, rate)
@@ -251,6 +276,25 @@ func _update_steering(input: Dictionary, delta: float) -> void:
 func _max_steer_angle(speed: float) -> float:
 	var t := clampf(speed / maxf(_steer_top, 1.0), 0.0, 1.0)
 	return lerpf(_steer_max, _steer_min, t)
+
+
+## Steering assist (0.10.5): cap the wheel angle by the lateral acceleration
+## the tires can actually produce at this speed (weight + downforce), plus a
+## slip-angle margin. The old helper only reduced lock linearly with speed, so
+## full stick at 180 km/h asked for ~6 g and the front axle slid at 70 deg.
+## The bicycle-model term alone puts the front tire below its force peak (the
+## car understeered at 0.05 rad slip), hence the additive margin: it lets the
+## player actually reach the grip limit without snapping into a slide.
+func _assisted_steer_angle(speed: float, lock: float) -> float:
+	if speed <= _steer_assist_min_speed:
+		return lock
+	var downforce_coeff := _front_wing_cf + _rear_wing_cf
+	var lat_mu := float(_tires.get("lat_mu", 1.65)) * _steer_assist_grip
+	var a_lat := lat_mu * (9.81 + downforce_coeff * speed * speed / maxf(_mass, 1.0))
+	if a_lat <= 0.0:
+		return lock
+	var grip_angle := atan(a_lat * _wheelbase / (speed * speed)) + _steer_assist_margin
+	return minf(lock, grip_angle)
 
 
 # ---------------------------------------------------------------- wheels
@@ -377,10 +421,13 @@ func _step_wheels(input: Dictionary, delta: float) -> void:
 		surface_mu *= TyreCompound.grip(compound, track_wetness, _tires)
 		var fx := TireModel.longitudinal_force(fz, slip_ratio, surface_mu, _tires)
 		var fy := -TireModel.lateral_force(fz, slip_angle, surface_mu, _tires)
-		var combined := TireModel.combine(fx, fy, fz, surface_mu)
+		var combined := TireModel.combine(
+			fx, fy, fz, TireModel.peak_mu(fz, surface_mu, _tires)
+		)
 		fx = combined.x
 		fy = combined.y
 		wheel_fx[i] = fx
+		wheel_fy[i] = fy
 		wheel_vf[i] = v_forward
 		_wear[i] = wear_step(
 			_wear[i],
@@ -615,10 +662,23 @@ func _apply_aero() -> void:
 
 
 func _apply_assists(_input: Dictionary) -> void:
-	if bool(assists_on.get("stability_control", false)):
-		# yaw damping: oppose yaw rate that is not commanded by steering
-		var yaw_rate := angular_velocity.y
-		apply_torque(Vector3.UP * -yaw_rate * _stability_yaw_gain * _mass * 0.01)
+	if not bool(assists_on.get("stability_control", false)):
+		return
+	var yaw_rate := angular_velocity.y
+	var torque := 0.0
+	# Yaw damper (0.10.5): the high-speed slide came from the rear axle
+	# running past its peak slip while the front still had grip, i.e. the car
+	# rotated faster than the tires could hold. A strong damper keeps the
+	# yaw rate under what the tires can sustain; it fades in above ~10 m/s so
+	# hairpins and parking still have full steering. A yaw-target controller
+	# was tried first: it over-rotated once the rear passed peak slip.
+	var speed := linear_velocity.length()
+	var damper := _stability_yaw_gain * _mass * 0.01
+	if bool(assists_on.get("steering_assist", false)):
+		damper = _stability_damper_gain * clampf((speed - 10.0) / 20.0, 0.0, 1.0)
+	torque = -yaw_rate * damper
+	torque = clampf(torque, -_stability_torque_max, _stability_torque_max)
+	apply_torque(Vector3.UP * torque)
 
 
 # ---------------------------------------------------------------- visual
@@ -629,14 +689,24 @@ func _update_visual_wheels(delta: float) -> void:
 	if container == null:
 		return
 	var rest_length := _susp_rest
+	# 40-50 ms exponential smoothing: keeps the tire planted on the road but
+	# filters single-tick raycast spikes at 60 Hz (the old code copied the
+	# raw compression every tick, so wheels shivered on kerbs and bumps).
+	var comp_alpha := 1.0 - exp(-delta / 0.045)
+	var steer_alpha := 1.0 - exp(-delta / 0.035)
+	_visual_steer = lerpf(_visual_steer, steering_angle, steer_alpha)
 	for i in range(4):
 		var holder := container.get_node_or_null("WheelHolder%d" % i) as Node3D
 		if holder == null:
 			continue
-		var compression := clampf(rest_length + _wheel_radius() - _ray_dist[i], 0.0, rest_length)
+		var target_compression := clampf(
+			rest_length + _wheel_radius() - _ray_dist[i], 0.0, rest_length
+		)
+		_visual_compression[i] = lerpf(_visual_compression[i], target_compression, comp_alpha)
+		var compression := _visual_compression[i]
 		holder.position = _wheel_local_pos[i] - Vector3(0, rest_length - compression, 0)
 		if _front_mask[i]:
-			holder.rotation.y = -steering_angle
+			holder.rotation.y = -_visual_steer
 		var axle := holder.get_node_or_null("Axle") as Node3D
 		if axle != null:
 			axle.rotation.x = wrapf(axle.rotation.x - wheel_spin[i] * delta, -PI, PI)
@@ -652,12 +722,31 @@ func reset_to(transform: Transform3D) -> void:
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	steering_angle = 0.0
+	_visual_steer = 0.0
 	sim_time = 0.0
-	powertrain.reset()
+	if powertrain != null:
+		powertrain.reset()
 	nitro_left = nitro_capacity()
 	nitro_active = false
 	for i in range(4):
 		wheel_spin[i] = 0.0
 		_slip_lon_state[i] = 0.0
 		_slip_lat_state[i] = 0.0
+		_visual_compression[i] = 0.0
+		_ray_dist[i] = _susp_rest + _wheel_radius()
+		_surf_grips[i] = 1.0
+		_surf_names[i] = "asphalt"
 	kerb_level = 0.0
+	_tc_cut = 0.0
+
+
+## Toggle reverse (0.10.5): allowed only when the car is nearly stopped, so
+## the player cannot slam R at 200 km/h and grenade the gearbox. Auto gearbox
+## stays out of the way while gear == 0 (Powertrain.auto_shift returns).
+func toggle_reverse() -> void:
+	if powertrain == null:
+		return
+	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
+	if absf(forward_speed) > 2.0:
+		return
+	powertrain.toggle_reverse(sim_time)

@@ -84,6 +84,13 @@ func request_shift(direction: int, sim_time: float) -> void:
 	shifting_until = sim_time + shift_time()
 
 
+## Explicit reverse toggle (keyboard B / mobile REV). Gear 0 is reverse, and
+## any forward gear returns to first; the shift cut hides the change.
+func toggle_reverse(sim_time: float) -> void:
+	gear = 1 if gear == 0 else 0
+	shifting_until = sim_time + shift_time()
+
+
 func auto_shift(wheel_angular_speed: float, _throttle: float, sim_time: float) -> void:
 	if sim_time < shifting_until:
 		return

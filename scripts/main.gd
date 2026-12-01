@@ -53,6 +53,11 @@ var _countdown_total := 3.0
 var _lights_shown := 0
 var _race_over := false
 var _prev_nitro := false
+var _reset_ready_ms := 0
+## Recovery teleport distance ahead of the nearest centerline point: long
+## enough that R visibly puts the car back on track (the old code selected
+## the nearest point, i.e. the exact spot the player was already standing on).
+const RESET_AHEAD_M := 12.0
 
 # Dev screenshot hook: APEX_SHOT_DIR=<dir> APEX_SHOT_PLAN="2.0:cockpit,5.0:chase,8.0:top"
 # Optional APEX_DRIVE=1 drives the car gently so shots show real action.
@@ -256,6 +261,10 @@ func _setup_race() -> void:
 			driver.frozen = true
 			drivers.append(driver)
 			driver.reset_requested.connect(_on_ai_reset.bind(driver))
+	# Driver-assist toggles from the settings screen were stored but never
+	# applied (0.10.4 bug); wire them to the player car now. AI keeps its own
+	# assist stack from AiDriver.setup.
+	cars[0].assists_on = Settings.assists.duplicate()
 	cars[0].compound = TyreCompound.sanitize(str(Settings.race.get("tyre", "slick")))
 	for j in range(cars.size()):
 		var st: Dictionary = {
@@ -277,6 +286,8 @@ func _setup_race() -> void:
 	pause_menu = PauseMenu.new()
 	add_child(pause_menu)
 	touch.pause_pressed.connect(func() -> void: pause_menu.toggle())
+	touch.reset_pressed.connect(_reset_car)
+	touch.reverse_pressed.connect(_reverse_player)
 	race_audio = RaceAudio.new(cars[0])
 	add_child(race_audio)
 	nitro_fx = NitroFx.new()
@@ -300,6 +311,7 @@ func _setup_race() -> void:
 func _setup_time_trial() -> void:
 	var car := VehicleFactory.build()
 	add_child(car)
+	car.assists_on = Settings.assists.duplicate()
 	car.global_transform = TrackBuilder.spawn_transform(track)
 	cars.append(car)  # single-car session: keeps _update_* paths uniform
 	tt_session = TimeTrial.new(track)
@@ -317,6 +329,8 @@ func _setup_time_trial() -> void:
 	pause_menu = PauseMenu.new()
 	add_child(pause_menu)
 	touch.pause_pressed.connect(func() -> void: pause_menu.toggle())
+	touch.reset_pressed.connect(_reset_car)
+	touch.reverse_pressed.connect(_reverse_player)
 	race_audio = RaceAudio.new(car)
 	add_child(race_audio)
 	nitro_fx = NitroFx.new()
@@ -774,22 +788,52 @@ func _unhandled_input(event: InputEvent) -> void:
 		debug_overlay.visible = not debug_overlay.visible
 
 
-## Reset the player car to the nearest centerline point, facing along the track.
+## Reset the player car onto the track (R key / mobile RESET button). The old
+## implementation picked the closest centerline point, which on a car that is
+## already on the road is effectively the same spot - players thought the
+## button did nothing. Teleport ~12 m further along the centerline instead and
+## face down the track; bots already reset to the racing line and stay put.
 func _reset_car() -> void:
-	if cars.is_empty() or track == null:
+	if cars.is_empty() or track == null or _race_over:
 		return
+	var now := Time.get_ticks_msec()
+	if now < _reset_ready_ms:
+		return
+	_reset_ready_ms = now + 800
 	var n := track.point_count()
 	var best_index := 0
 	var best_distance := INF
 	for i in range(n):
-		var distance := track.points[i].distance_to(cars[0].global_transform.origin)
+		var distance := track.points[i].distance_squared_to(cars[0].global_transform.origin)
 		if distance < best_distance:
 			best_distance = distance
 			best_index = i
-	var dir := track.direction_at(best_index)
+	var ahead := best_index
+	var remaining := RESET_AHEAD_M
+	for _step in range(n):
+		if remaining <= 0.0:
+			break
+		var next := ahead + 1
+		if next >= n:
+			if not track.closed:
+				break
+			next = 0
+		remaining -= track.points[ahead].distance_to(track.points[next])
+		ahead = next
+	var dir := track.direction_at(ahead)
 	var basis := TrackBuilder.alignment_basis(dir)
-	var origin := track.points[best_index] + Vector3.UP * 0.6
+	var origin := track.points[ahead] + Vector3.UP * 0.6
 	cars[0].reset_to(Transform3D(basis, origin))
+	if race_hud != null:
+		race_hud.show_message("CAR RESET")
+	elif hud != null:
+		hud.show_message("CAR RESET")
+
+
+## Mobile REV button: same path as the keyboard B action.
+func _reverse_player() -> void:
+	if not cars.is_empty():
+		cars[0].toggle_reverse()
 
 
 ## Dev perf hook: APEX_BENCH=<seconds> (QA only). Optional APEX_TICKS=<n>
