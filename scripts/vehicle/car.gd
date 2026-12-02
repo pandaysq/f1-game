@@ -812,8 +812,12 @@ func _wheel_radius() -> float:
 
 
 ## Reset car to a transform and zero all state (R key / out of track).
+## Waking matters: a body that fell asleep during a long hold keeps its old
+## physics-server transform, so a teleport would only move the visual node
+## (cars then crawled through invisible ghosts for the whole race).
 func reset_to(transform: Transform3D) -> void:
 	global_transform = transform
+	sleeping = false
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	steering_angle = 0.0

@@ -24,11 +24,13 @@ tracks/*.json  →  track_format (парсер + валидация)  →  track
 
 ```
 race_config.json ─┐
-tracks/*.json ────┼→ RaceSession (грид, круги, позиции, DRS-правила, wake)
+tracks/*.json ────┼→ RaceSession (грид, круги, позиции, Overtake-правила, wake)
 vehicle.json ─────┤        ↑ состояния машин каждый тик {pos, forward, speed}
                   │   main.gd (режим race; APEX_MODE=tt — Time Trial)
 RacingLine ──→ SpeedProfile ──→ AiDriver (×7) ──→ car.external_input
-                                игрок ──→ Input Map (+ DRS на E)
+                                игрок ──→ Input Map (+ Overtake на F)
+
+QualifyingSession (один быстрый круг) ──→ порядок решётки ──→ RaceSession
 ```
 
 Трассы — данные, не код. Валидатор (`tracks/validate_tracks.gd`) гоняется в CI и

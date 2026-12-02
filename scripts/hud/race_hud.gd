@@ -464,16 +464,23 @@ func show_track_limits(count: int, invalidated: bool = false) -> void:
 ## i maps to names[i]; empty in plain races -> base roster). champ:
 ## {standings, season_done, round_index} from ChampionshipStore.record_result
 ## — adds the points table (0.8.0).
-func show_results(entries: Array, names: Array = [], champ: Dictionary = {}) -> void:
+func show_results(
+	entries: Array,
+	names: Array = [],
+	champ: Dictionary = {},
+	title_text: String = "RACE RESULT",
+	laps_text: String = "",
+	hint_text: String = "EXIT VIA THE PAUSE MENU WHEN READY"
+) -> void:
 	if _results_root.visible:
 		return
 	var rows: VBoxContainer = _results_root.get_meta("rows")
 	for child in rows.get_children():
 		child.queue_free()
 	var title: Label = _results_root.get_meta("title")
-	title.text = "RACE RESULT"
+	title.text = title_text
 	var laps: Label = _results_root.get_meta("title_laps")
-	laps.text = "%d LAPS" % _session.total_laps
+	laps.text = laps_text if not laps_text.is_empty() else "%d LAPS" % _session.total_laps
 
 	for entry in entries:
 		var is_player: bool = entry["car_index"] == 0
@@ -499,12 +506,25 @@ func show_results(entries: Array, names: Array = [], champ: Dictionary = {}) -> 
 		spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		line.add_child(spacer)
 		line.add_child(UiIcons.icon("stopwatch", 16, F1Theme.TEXT_DIM))
-		line.add_child(_cell(format_lap(entry["best_lap"]), 18, "regular"))
+		var note := str(entry.get("note", ""))
+		var time_cell := _cell(
+			note if not note.is_empty() else format_lap(entry["best_lap"]),
+			16 if not note.is_empty() else 18,
+			"regular"
+		)
+		if not note.is_empty():
+			time_cell.add_theme_color_override("font_color", F1Theme.YELLOW)
+		line.add_child(time_cell)
 		rows.add_child(row)
 	_show_championship_table(champ)
 	var hint: Label = _results_root.get_meta("hint")
-	hint.text = "EXIT VIA THE PAUSE MENU WHEN READY"
+	hint.text = hint_text
 	_results_root.visible = true
+
+
+## Hide the classification screen (used between qualifying and the race).
+func hide_results() -> void:
+	_results_root.visible = false
 
 
 ## Championship points table under the classification (top 5 + the player's

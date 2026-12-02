@@ -59,6 +59,7 @@ var race: Dictionary = {
 	"difficulty": "pro",
 	"tyre": "slick",
 	"weather": "dry",
+	"qualifying": true,
 }
 
 ## Haptic feedback on touch devices (crash, nitro pulse, green flag).
@@ -134,6 +135,7 @@ func load_settings() -> void:
 		race["weather"] = WeatherState.DEFAULT_TYPE
 	if not TyreCompound.is_valid(str(race.get("tyre", "slick"))):
 		race["tyre"] = TyreCompound.DEFAULT_COMPOUND
+	race["qualifying"] = bool(race.get("qualifying", true))
 	vibration = bool(cf.get_value("game", "vibration", vibration))
 	var touch_pref: Variant = cf.get_value("game", "touch_scale", touch_scale)
 	if typeof(touch_pref) == TYPE_FLOAT or typeof(touch_pref) == TYPE_INT:

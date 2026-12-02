@@ -7,7 +7,8 @@ extends CanvasLayer
 ## message icons, no string separators.
 
 var _car: Car
-var _session: TimeTrial
+## TimeTrial in the solo mode, QualifyingSession during a race weekend.
+var _session
 var _track_limits: TrackLimits
 var _minimap: MiniMap
 
@@ -26,7 +27,7 @@ var _message_tween: Tween
 var _hud_next_ms := 0  # per-frame HUD refresh gate (0.10.2, ~15 Hz)
 
 
-func _init(car: Car, session: TimeTrial) -> void:
+func _init(car: Car, session) -> void:
 	_car = car
 	_session = session
 
@@ -153,7 +154,7 @@ func _process(_delta: float) -> void:
 	_aero_label.add_theme_color_override(
 		"font_color", Color(0.3, 1.0, 0.5) if _car.aero_mode == "straight" else F1Theme.TEXT_DIM
 	)
-	var lap_time_text := _session.format_time(_session.current_lap_time)
+	var lap_time_text: String = _session.format_time(_session.current_lap_time)
 	if _track_limits != null and not _track_limits.lap_valid():
 		lap_time_text += "  INVALID"
 		_time_label.add_theme_color_override("font_color", F1Theme.RED)

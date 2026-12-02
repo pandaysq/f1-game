@@ -11,6 +11,7 @@ var _mode: String
 var _track_buttons: Dictionary = {}
 var _lap_buttons: Dictionary = {}
 var _level_buttons: Dictionary = {}
+var _qualify_buttons: Dictionary = {}
 var _tyre_buttons: Dictionary = {}
 var _weather_buttons: Dictionary = {}
 
@@ -70,6 +71,16 @@ func _init(launch_mode: String) -> void:
 				_pick_level,
 				str(Settings.race.get("difficulty", "pro")),
 				130.0
+			)
+		)
+		box.add_child(
+			_section_block(
+				"QUALIFYING",
+				["on", "off"],
+				_qualify_buttons,
+				_pick_qualifying,
+				"on" if bool(Settings.race.get("qualifying", true)) else "off",
+				96.0
 			)
 		)
 		box.add_child(
@@ -196,6 +207,13 @@ func _pick_level(level: String) -> void:
 	Settings.race["difficulty"] = level
 	Settings.save_settings()
 	_sync_buttons(_level_buttons, level)
+
+
+func _pick_qualifying(value: String) -> void:
+	Sfx.select()
+	Settings.race["qualifying"] = value == "on"
+	Settings.save_settings()
+	_sync_buttons(_qualify_buttons, value)
 
 
 func _pick_tyre(compound: String) -> void:

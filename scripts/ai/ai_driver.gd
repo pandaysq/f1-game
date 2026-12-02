@@ -44,6 +44,9 @@ var base_offset_m: float = 0.0
 var traffic_brake: float = 0.0
 
 var seed_value: int = 0
+## Deterministic per-seed qualifying spread (±1.2%), so identical AI
+## difficulty settings still produce an ordered grid instead of a tie.
+var quali_bias: float = 0.0
 
 var _index := 0
 var _offset_cmd := 0.0
@@ -97,6 +100,9 @@ func setup(
 	# a legend uses the full width and lines up passes earlier.
 	base_offset_m = _rng.randf_range(-0.6, 0.6) * (0.35 + 0.65 * aggression)
 	_offset_cmd = base_offset_m
+	# Seed-only hash: drawing from _rng here would shift the race line offsets
+	# of every existing AI save/replay.
+	quali_bias = (float((seed_value * 7919) % 2001) / 2000.0 - 0.5) * 0.024
 	_mass = float(car.data.get("mass_kg", 750.0))
 	var aero: Dictionary = car.data.get("aero", {})
 	_c_df = float(aero.get("front_wing_coeff", 0.45)) + float(aero.get("rear_wing_coeff", 0.55))
@@ -278,6 +284,18 @@ func _recovery_tick(v_fwd: float, delta: float) -> void:
 		_offtrack_seconds = 0.0
 		_stuck_seconds = 0.0
 		reset_requested.emit()
+
+
+## Synthetic flying lap for the qualifying grid: integrate the speed profile
+## (target speeds already include the difficulty's mu_eff) with the driver's
+## pace multiplier. Traffic/wake are ignored — this is a clear-track lap.
+func quali_lap_time() -> float:
+	if profile == null:
+		return -1.0
+	var time := 0.0
+	for i in range(profile.speeds.size()):
+		time += profile.lengths[i] / maxf(profile.speeds[i] * _pace, 1.0)
+	return time * (1.0 + quali_bias)
 
 
 ## Reset to the nearest line point, facing along the line.

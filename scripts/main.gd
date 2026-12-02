@@ -36,9 +36,11 @@ var cars: Array[Car] = []
 var drivers: Array[AiDriver] = []
 var session: RaceSession
 var tt_session: TimeTrial
+var qualifying: QualifyingWeekend
 var camera_rig: CameraRig
 var hud: Hud
 var race_hud: RaceHud
+var touch_controls: TouchControls
 var pause_menu: PauseMenu
 var race_audio: RaceAudio
 var nitro_fx: NitroFx
@@ -55,6 +57,7 @@ var _mode := "race"
 var _countdown_left := 0.0
 var _countdown_total := 3.0
 var _lights_shown := 0
+var _qualifying := false
 var _race_over := false
 var _prev_nitro := false
 var _touch_overtake := false
@@ -123,7 +126,7 @@ func _ready() -> void:
 	# Audit: cap directional shadow cascades per quality preset — mobile
 	# GPUs spend real time rendering far shadows nobody can see.
 	var shadow_dist := Settings.shadow_max_distance()
-	for light in _find_all(self, "DirectionalLight3D"):
+	for light in SceneQuery.all(self, "DirectionalLight3D"):
 		(light as DirectionalLight3D).directional_shadow_max_distance = shadow_dist
 	debug_overlay.visible = OS.get_environment("APEX_DEBUG") == "1"
 	if Settings.show_fps:
@@ -219,6 +222,14 @@ func _setup_race() -> void:
 	var grid_size: int = config.get("grid_size", 8)
 	session = RaceSession.new(track, config, grid_size)
 	var grid := session.grid_transforms()
+	# Race weekend: one flying qualifying lap before the grid countdown.
+	# APEX_QUALIFY=0/1 overrides the saved setting for headless QA.
+	var qualify_enabled := bool(Settings.race.get("qualifying", true))
+	var qualify_env := OS.get_environment("APEX_QUALIFY")
+	if qualify_env == "0" or qualify_env == "off":
+		qualify_enabled = false
+	elif qualify_env == "1" or qualify_env == "on":
+		qualify_enabled = true
 
 	var ai_cfg: Dictionary = config.get("ai", {})
 	var levels: Dictionary = ai_cfg.get("levels", {})
@@ -277,15 +288,17 @@ func _setup_race() -> void:
 	race_hud = RaceHud.new(cars[0], session, 0, weather_kind)
 	add_child(race_hud)
 	race_hud.attach_minimap(track, cars)
-	var touch := TouchControls.new()
-	add_child(touch)
+	race_hud.visible = not qualify_enabled
+	touch_controls = TouchControls.new()
+	add_child(touch_controls)
 	pause_menu = PauseMenu.new()
 	add_child(pause_menu)
-	touch.pause_pressed.connect(func() -> void: pause_menu.toggle())
-	touch.reset_pressed.connect(_reset_car)
-	touch.reverse_pressed.connect(_reverse_player)
-	touch.overtake_pressed.connect(func() -> void: _touch_overtake = true)
-	touch.overtake_released.connect(func() -> void: _touch_overtake = false)
+	touch_controls.pause_pressed.connect(func() -> void: pause_menu.toggle())
+	touch_controls.reset_pressed.connect(_reset_car)
+	touch_controls.reverse_pressed.connect(_reverse_player)
+	touch_controls.overtake_pressed.connect(func() -> void: _touch_overtake = true)
+	touch_controls.overtake_released.connect(func() -> void: _touch_overtake = false)
+	touch_controls.set_overtake_enabled(not qualify_enabled)
 	race_audio = RaceAudio.new(cars[0])
 	add_child(race_audio)
 	nitro_fx = NitroFx.new()
@@ -297,13 +310,48 @@ func _setup_race() -> void:
 		add_child(rain_fx)
 
 	_countdown_total = float(config.get("start", {}).get("countdown_s", 3.0))
-	_countdown_left = _countdown_total
-	_lights_shown = 0
-	race_hud.start_lights.show_lights(0)
-	race_hud.show_message("GET READY")
 
 	session.lap_completed.connect(_on_race_lap_completed)
 	cars[0].body_entered.connect(_on_player_contact)
+	if qualify_enabled:
+		_begin_qualifying(grid)
+	else:
+		_begin_race_countdown()
+
+
+## Start the qualifying weekend (0.13.0); see QualifyingWeekend.
+func _begin_qualifying(grid: Array[Transform3D]) -> void:
+	_qualifying = true
+	qualifying = QualifyingWeekend.new()
+	qualifying.setup(
+		self,
+		cars,
+		drivers,
+		track,
+		track_limits,
+		race_hud,
+		touch_controls,
+		_championship_names(),
+		grid
+	)
+	qualifying.finished.connect(_on_qualifying_finished)
+	qualifying.start()
+
+
+func _on_qualifying_finished() -> void:
+	_qualifying = false
+	qualifying = null
+	_begin_race_countdown()
+
+
+func _begin_race_countdown() -> void:
+	_countdown_left = _countdown_total
+	_lights_shown = 0
+	race_hud.visible = true
+	race_hud.start_lights.show_lights(0)
+	race_hud.show_message("GET READY")
+	if touch_controls != null:
+		touch_controls.set_overtake_enabled(true)
 
 
 func _setup_time_trial() -> void:
@@ -352,6 +400,11 @@ func _physics_process(delta: float) -> void:
 			tt_session.update(cars[0].global_transform.origin, delta)
 			_update_feedback(delta)
 			_update_ghost_recording(delta)
+		return
+	if _qualifying and qualifying != null:
+		qualifying.update(delta)
+		_update_feedback(delta)
+		_update_track_limits(delta)
 		return
 	_update_race(delta)
 
@@ -436,6 +489,8 @@ func _update_track_limits(delta: float) -> void:
 	var progress := 0.0
 	if _mode == "tt" and tt_session != null:
 		progress = tt_session.progress()
+	elif _qualifying and qualifying != null:
+		progress = qualifying.session.progress()
 	elif session != null and not session.progress.is_empty():
 		progress = maxf(session.progress[0], 0.0)
 	var n := track.point_count()
@@ -582,6 +637,18 @@ func _update_ai_context() -> void:
 		var desired := driver.base_offset_m
 		var ahead := session.ahead_of(i)
 		if ahead >= 0:
+			# Progress is projection-based; on a dense grid two cars can differ
+			# by a fraction of a point and the wrap makes a car BEHIND read as
+			# "ahead" by a few metres. The leader then brakes full force for
+			# the whole straight. World-space direction is authoritative here:
+			# ignore the target unless it is physically in front.
+			var my_pos := cars[i].global_transform.origin
+			var ahead_pos := cars[ahead].global_transform.origin
+			var idx := session.track_index_of(i)
+			var along := (ahead_pos - my_pos).dot(track.direction_at(idx))
+			if along < -1.0:
+				ahead = -1
+		if ahead >= 0:
 			var gap := session.gap_to_ahead_m(i)
 			var idx := session.track_index_of(i)
 			var side := track.side_at(idx)
@@ -589,6 +656,7 @@ func _update_ai_context() -> void:
 			var my_pos := cars[i].global_transform.origin
 			var lateral := (ahead_pos - my_pos).dot(side)
 			var speed := cars[i].linear_velocity.length()
+			var ahead_speed := cars[ahead].linear_velocity.length()
 			# Aggressive drivers commit from further back; rookies wait until
 			# they are almost in the gearbox before pulling out.
 			var trigger := lerpf(10.0, 28.0, driver.aggression)
@@ -609,7 +677,10 @@ func _update_ai_context() -> void:
 				# directly behind; once alongside, hold the pass.
 				if gap < 5.0 and absf(lateral) < 1.2:
 					driver.traffic_brake = clampf((5.0 - gap) / 4.0, 0.2, 1.0)
-			elif gap < 12.0 and absf(lateral) < 1.2:
+			elif gap < 12.0 and absf(lateral) < 1.2 and speed > 8.0 and speed > ahead_speed + 2.0:
+				# Standing starts: eight cars sit 8 m apart in the same
+				# column. Braking before ~30 km/h made the whole grid jam
+				# itself; only lift for a genuinely slower car at speed.
 				driver.traffic_brake = clampf((12.0 - gap) / 12.0, 0.1, 0.6)
 		driver.target_offset_m = desired
 
@@ -695,11 +766,22 @@ func _print_trace() -> void:
 			parts
 			. append(
 				(
-					"%d:%s v=%.1f idx=%d off=%.1f y=%.2f%s"
+					"%d:%s v=%.1f g=%d th=%.2f br=%.2f idx=%d off=%.1f y=%.2f%s"
 					% [
 						i,
 						"P" if i == 0 else "AI",
 						car.linear_velocity.length() * 3.6,
+						car.powertrain.gear if car.powertrain != null else -1,
+						(
+							float(car.last_input.get("throttle", 0.0))
+							if not car.last_input.is_empty()
+							else -1.0
+						),
+						(
+							float(car.last_input.get("brake", 0.0))
+							if not car.last_input.is_empty()
+							else -1.0
+						),
 						best_i,
 						sqrt(best_d),
 						pos.y,
@@ -735,9 +817,9 @@ func _resolve_weather_kind() -> String:
 ## conditions there (KNOWN_ISSUES).
 func _apply_wet_look(wetness: float) -> void:
 	TrackBuilder.apply_wetness(self, wetness)
-	for light in _find_all(self, "DirectionalLight3D"):
+	for light in SceneQuery.all(self, "DirectionalLight3D"):
 		(light as DirectionalLight3D).light_energy *= 1.0 - 0.35 * wetness
-	var existing := _find_first(self, "WorldEnvironment") as WorldEnvironment
+	var existing := SceneQuery.first(self, "WorldEnvironment") as WorldEnvironment
 	if existing != null and existing.environment != null:
 		existing.environment.fog_enabled = true
 		existing.environment.fog_density = 0.004 + 0.008 * wetness
@@ -750,27 +832,6 @@ func _apply_wet_look(wetness: float) -> void:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
-
-
-## Depth-first search: first descendant whose class matches the name.
-func _find_first(root: Node, class_text: String) -> Node:
-	if root.is_class(class_text):
-		return root
-	for child in root.get_children():
-		var found := _find_first(child, class_text)
-		if found != null:
-			return found
-	return null
-
-
-## Depth-first search: every descendant whose class matches the name.
-func _find_all(root: Node, class_text: String) -> Array[Node]:
-	var out: Array[Node] = []
-	if root.is_class(class_text):
-		out.append(root)
-	for child in root.get_children():
-		out.append_array(_find_all(child, class_text))
-	return out
 
 
 ## Runs one scripted lap segment for screenshot/CI visual checks.
@@ -797,7 +858,7 @@ func _init_screenshot_hook() -> void:
 		var driver := AiDriver.new()
 		add_child(driver)
 		driver.setup(cars[0], track, ai_line, profile, level, 777)
-		driver.frozen = not session.started if _mode != "tt" else false
+		driver.frozen = (not session.started and not _qualifying) if _mode != "tt" else false
 		drivers.append(driver)
 
 
@@ -834,6 +895,10 @@ func _capture_shot(mode: String) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _qualifying and qualifying != null and event.is_action_pressed("ui_accept"):
+		if qualifying.skip_results():
+			get_viewport().set_input_as_handled()
+			return
 	if event.is_action_pressed("reset_car"):
 		_reset_car()
 
@@ -848,7 +913,7 @@ func _unhandled_input(event: InputEvent) -> void:
 ## button did nothing. Teleport ~12 m further along the centerline instead and
 ## face down the track; bots already reset to the racing line and stay put.
 func _reset_car() -> void:
-	if cars.is_empty() or track == null or _race_over:
+	if cars.is_empty() or track == null or _race_over or _qualifying:
 		return
 	var now := Time.get_ticks_msec()
 	if now < _reset_ready_ms:
