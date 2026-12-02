@@ -2,6 +2,31 @@
 
 Формат — Keep a Changelog; версии семантические, привязка к фазам роадмапа.
 
+## [0.12.2] — 2026-12-02 — аудит: гейты и полная сьюта снова зелёные
+
+### Fixed (QA-инфраструктура, без геймплея)
+- **Полная сьюта впервые прогнана на 0.10.4–0.12.1** (раньше — только
+  `--check-only`): один падёж из 347 — «dirty air factor positive behind a
+  car». Причина: шаг центлайна alpha_loop (~10 м) совпал с ужатым в 0.12.0
+  окном dirty air (`dirty_air_distance_m = 10`) — пара машин в тесте стояла
+  ровно на границе окна, wake_df читала ровно 0. Тест теперь ставит
+  догоняющего на пол-сегмента (строго внутри окна на любом треке). После
+  `--headless --import` (обновление кэша глобальных классов) сьют даёт
+  **361/361, SCRIPT ERROR = 0**.
+- **Гейты форматирования восстановлены**: gdformat переформатировал 5
+  файлов из 0.10.4–0.12.1 (vehicle_factory, car, touch_controls,
+  settings_panel, run_tests); gdlint — порядок определений в
+  race.gd/settings.gd/main.gd, строка 101+ символа в touch_controls.gd,
+  лимит 1000 строк превышали main.gd (1063) и run_tests.gd (1002).
+- Dev-хук `APEX_BENCH` (сэмплы кадра + scene census) переехал из main.gd
+  в `scripts/dev/bench_hook.gd` (`ApexBenchHook`); main.gd снова 925
+  строк. Запуск не изменился: `APEX_BENCH=<sec> [APEX_TICKS=<n>] ...
+  res://scenes/main.tscn`. Смоук после переезда: race 8 с на x86-sandbox —
+  wall p50 6.9 мс, census 205 surfaces / 72 casters на полной сетке.
+
+### Changed
+- Версия в меню: v0.12.2. Физика, ИИ, правила и HUD не тронуты.
+
 ## [0.12.1] — 2026-12-01 — Overtake по кнопке, заряд от торможения, текст не висит
 
 ### Changed (Overtake)

@@ -8,18 +8,6 @@ extends RefCounted
 signal lap_completed(car_index: int, lap_time: float)
 signal race_finished(classification: Array)
 
-## Wake (dirty air / slipstream) and the nearest-ahead cache recompute at
-## reduced rates: their O(n^2) pair scans were the top CPU cost of a
-## full grid at 120 Hz on phones (0.10.2 fps triage: ~9 ms per tick on
-## the QA x86 sandbox). DRS itself stays per-tick: it is cheap and
-## reads the cached nearest-ahead index. The intervals scale with the
-## physics rate: 6/4 ticks at 120 Hz, 3/2 at 60 Hz.
-var _wake_every := 6
-var _ahead_every := 4
-## vehicle.json is read+parsed once per session, not once per wake update:
-## the wake scan runs 20x/s and the per-call JSON parse was a hidden cost.
-var _vehicle_cache: Dictionary = {}
-
 var track: TrackData
 var config: Dictionary = {}
 var car_count := 0
@@ -44,6 +32,17 @@ var _wake_drag: Array[float] = []
 var _overtake_available: Array[bool] = []
 var _cars_ahead: Array[int] = []  # nearest car ahead on track, -1 none
 var _progress_hint: Array[int] = []  # last known centerline index per car (audit A1)
+## Wake (dirty air / slipstream) and the nearest-ahead cache recompute at
+## reduced rates: their O(n^2) pair scans were the top CPU cost of a
+## full grid at 120 Hz on phones (0.10.2 fps triage: ~9 ms per tick on
+## the QA x86 sandbox). DRS itself stays per-tick: it is cheap and
+## reads the cached nearest-ahead index. The intervals scale with the
+## physics rate: 6/4 ticks at 120 Hz, 3/2 at 60 Hz.
+var _wake_every := 6
+var _ahead_every := 4
+## vehicle.json is read+parsed once per session, not once per wake update:
+## the wake scan runs 20x/s and the per-call JSON parse was a hidden cost.
+var _vehicle_cache: Dictionary = {}
 var _tick := 0  # ticks since the green flag, drives the decimation gates
 
 

@@ -13,6 +13,10 @@ const TRACK_LIMIT_MARGIN_M := 1.5
 ## road centerline lives in tracks/endurance_run.json, so the scenery stays
 ## at its authored coordinates. Other tracks run on generated scenery only.
 const DIORAMA_TRACK := "endurance_run"
+## Recovery teleport distance ahead of the nearest centerline point: long
+## enough that R visibly puts the car back on track (the old code selected
+## the nearest point, i.e. the exact spot the player was already standing on).
+const RESET_AHEAD_M := 12.0
 
 const AI_COLORS := [
 	Color(0.88, 0.09, 0.09),
@@ -55,10 +59,6 @@ var _race_over := false
 var _prev_nitro := false
 var _touch_overtake := false
 var _reset_ready_ms := 0
-## Recovery teleport distance ahead of the nearest centerline point: long
-## enough that R visibly puts the car back on track (the old code selected
-## the nearest point, i.e. the exact spot the player was already standing on).
-const RESET_AHEAD_M := 12.0
 
 # Dev screenshot hook: APEX_SHOT_DIR=<dir> APEX_SHOT_PLAN="2.0:cockpit,5.0:chase,8.0:top"
 # Optional APEX_DRIVE=1 drives the car gently so shots show real action.
@@ -76,12 +76,7 @@ var _trace_elapsed := 0.0
 
 # Dev perf hook: APEX_BENCH=<seconds> samples frame wall time + script
 # timings, prints a scene census and quits. QA only (headless runs).
-var _bench_left := 0.0
-var _bench_last_usec := 0
-var _bench_phys_start := 0
-var _bench_samples: Array[float] = []
-var _bench_phys_samples: Array[float] = []
-var _bench_proc_samples: Array[float] = []
+var _bench_hook: ApexBenchHook = null
 
 @onready var debug_overlay: CanvasLayer = $DebugOverlay
 
@@ -644,7 +639,7 @@ func _on_camera_mode_changed(label: String) -> void:
 
 
 func _process(delta: float) -> void:
-	if _bench_left > 0.0:
+	if _bench_hook != null and _bench_hook.active():
 		_bench_tick(delta)
 	if _fps_label != null:
 		var now_ms := Time.get_ticks_msec()
@@ -906,139 +901,14 @@ func _reverse_player() -> void:
 
 
 ## Dev perf hook: APEX_BENCH=<seconds> (QA only). Optional APEX_TICKS=<n>
-## overrides Engine.physics_ticks_per_second so one binary A/B's tick rates.
+## overrides Engine.physics_ticks_per_second so one binary A/Bs tick rates.
+## Implementation lives in ApexBenchHook (0.12.2 audit: main.gd file size).
 func _init_bench_hook() -> void:
-	var bench := OS.get_environment("APEX_BENCH")
-	if bench.is_empty():
-		return
-	_bench_left = maxf(bench.to_float(), 1.0)
-	_bench_phys_start = Engine.get_physics_frames()
-	var ticks := OS.get_environment("APEX_TICKS")
-	if not ticks.is_empty() and ticks.is_valid_int():
-		Engine.physics_ticks_per_second = maxi(ticks.to_int(), 30)
-	print("[bench] start: %ss, ticks/s=%d" % [bench, Engine.physics_ticks_per_second])
+	_bench_hook = ApexBenchHook.new(self)
 
 
 func _bench_tick(delta: float) -> void:
-	var now := Time.get_ticks_usec()
-	if _bench_last_usec > 0:
-		_bench_samples.append(float(now - _bench_last_usec) / 1000.0)
-		_bench_phys_samples.append(
-			Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
-		)
-		_bench_proc_samples.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
-	_bench_last_usec = now
-	_bench_left -= delta
-	if _bench_left <= 0.0:
-		_bench_report()
-		_bench_census()
-		get_tree().quit()
-
-
-func _bench_report() -> void:
-	if _bench_samples.is_empty():
-		return
-	var wall := _bench_samples.duplicate()
-	wall.sort()
-	var phys := _bench_phys_samples.duplicate()
-	phys.sort()
-	var proc := _bench_proc_samples.duplicate()
-	proc.sort()
-	var frames := wall.size()
-	var ticks_done := Engine.get_physics_frames() - _bench_phys_start
-	print(
-		(
-			"[bench] frames=%d wall_ms avg=%.2f p50=%.2f p95=%.2f max=%.2f"
-			% [frames, _avg(_bench_samples), _pct(wall, 0.5), _pct(wall, 0.95), wall[frames - 1]]
-		)
-	)
-	print(
-		(
-			"[bench] script_ms phys avg=%.2f p95=%.2f | proc avg=%.2f p95=%.2f | physics_frames=%d"
-			% [
-				_avg(_bench_phys_samples),
-				_pct(phys, 0.95),
-				_avg(_bench_proc_samples),
-				_pct(proc, 0.95),
-				ticks_done,
-			]
-		)
-	)
-
-
-func _avg(samples: Array[float]) -> float:
-	var total := 0.0
-	for s in samples:
-		total += s
-	return total / maxf(float(samples.size()), 1.0)
-
-
-func _pct(sorted_samples: Array[float], p: float) -> float:
-	var idx := clampi(int(float(sorted_samples.size()) * p), 0, sorted_samples.size() - 1)
-	return sorted_samples[idx]
-
-
-## Scene census: worst-case draw-call pressure (visible surfaces), shadow
-## pass load (casters), vertex load, light/particle/static-body counts and a
-## per-top-level-group surface breakdown. Printed once at bench end.
-func _bench_census() -> void:
-	var stack: Array[Node] = [self]
-	var nodes := 0
-	var mi_total := 0
-	var surfaces := 0
-	var tris := 0
-	var casters := 0
-	var lights := 0
-	var shadow_lights := 0
-	var particle_amount := 0
-	var static_bodies := 0
-	var concave_shapes := 0
-	var groups := {}
-	while not stack.is_empty():
-		var n: Node = stack.pop_back()
-		nodes += 1
-		if n is MeshInstance3D:
-			var mi := n as MeshInstance3D
-			if mi.mesh != null and mi.visible:
-				mi_total += 1
-				var sc := mi.mesh.get_surface_count()
-				surfaces += sc
-				for s in range(sc):
-					var arrays := mi.mesh.surface_get_arrays(s)
-					if arrays[Mesh.ARRAY_VERTEX] != null:
-						tris += (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3
-				if mi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
-					casters += 1
-				var key := _bench_group_key(mi)
-				groups[key] = int(groups.get(key, 0)) + sc
-		elif n is Light3D:
-			lights += 1
-			if (n as Light3D).shadow_enabled:
-				shadow_lights += 1
-		elif n is GPUParticles3D:
-			particle_amount += (n as GPUParticles3D).amount
-		elif n is StaticBody3D:
-			static_bodies += 1
-			for child in n.get_children():
-				var shape := child as CollisionShape3D
-				if shape != null and shape.shape is ConcavePolygonShape3D:
-					concave_shapes += 1
-		for child in n.get_children():
-			stack.append(child)
-	print(
-		(
-			"[census] nodes=%d mesh_instances=%d surfaces=%d casters=%d tris=%d"
-			% [nodes, mi_total, surfaces, casters, tris]
-		)
-	)
-	print(
-		(
-			"[census] lights=%d shadow_lights=%d particles=%d static_bodies=%d concave=%d"
-			% [lights, shadow_lights, particle_amount, static_bodies, concave_shapes]
-		)
-	)
-	for key in groups.keys():
-		print("[census] group %s surfaces=%d" % [key, groups[key]])
+	_bench_hook.tick(delta)
 
 
 ## Turns shadow casting off for every MeshInstance3D in the scenery and
@@ -1053,11 +923,3 @@ func _disable_scenery_shadow_casting() -> void:
 			(n as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		for child in n.get_children():
 			stack.append(child)
-
-
-## Name of the top-level ancestor under the main scene (car / scenery / track).
-func _bench_group_key(node: Node) -> String:
-	var cur := node
-	while cur.get_parent() != null and cur.get_parent() != self:
-		cur = cur.get_parent()
-	return cur.name

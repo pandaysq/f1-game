@@ -219,7 +219,9 @@ func _layout_overtake(
 	var action_w := clampf(short * 0.34 * user_scale, 92.0, 150.0)
 	var font_size := int(round(clampf(action_h * 0.32, 14.0, 20.0)))
 	var center_y := nitro_top - gap - action_h * 0.5
-	_place_action(_overtake_button, Vector2(center_x, center_y), Vector2(action_w, action_h), font_size)
+	_place_action(
+		_overtake_button, Vector2(center_x, center_y), Vector2(action_w, action_h), font_size
+	)
 	_overtake_button.visible = _overtake_enabled
 
 

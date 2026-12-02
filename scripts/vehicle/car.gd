@@ -460,9 +460,7 @@ func _step_wheels(input: Dictionary, delta: float) -> void:
 		surface_mu *= TyreCompound.grip(compound, track_wetness, _tires)
 		var fx := TireModel.longitudinal_force(fz, slip_ratio, surface_mu, _tires)
 		var fy := -TireModel.lateral_force(fz, slip_angle, surface_mu, _tires)
-		var combined := TireModel.combine(
-			fx, fy, fz, TireModel.peak_mu(fz, surface_mu, _tires)
-		)
+		var combined := TireModel.combine(fx, fy, fz, TireModel.peak_mu(fz, surface_mu, _tires))
 		fx = combined.x
 		fy = combined.y
 		wheel_fx[i] = fx
@@ -688,14 +686,8 @@ func _update_aero_mode(input: Dictionary, delta: float) -> void:
 ## gates the player on a one-second gap; braking recharges the MGU-K.
 func _apply_overtake(input: Dictionary, delta: float) -> void:
 	var speed := linear_velocity.length()
-	var enough_charge := (
-		overtake_active or overtake_left_mj > _overtake_restart_mj
-	)
-	var can_boost := (
-		overtake_requested
-		and enough_charge
-		and speed >= _overtake_min_speed
-	)
+	var enough_charge := overtake_active or overtake_left_mj > _overtake_restart_mj
+	var can_boost := overtake_requested and enough_charge and speed >= _overtake_min_speed
 	overtake_active = can_boost
 	if can_boost:
 		apply_central_force(-global_transform.basis.z * _overtake_thrust)
@@ -714,7 +706,9 @@ func _apply_overtake(input: Dictionary, delta: float) -> void:
 
 ## True when the battery and speed allow a boost (HUD/button feedback).
 func overtake_ready() -> bool:
-	return overtake_left_mj > _overtake_restart_mj and linear_velocity.length() >= _overtake_min_speed
+	return (
+		overtake_left_mj > _overtake_restart_mj and linear_velocity.length() >= _overtake_min_speed
+	)
 
 
 ## Battery charge fraction 0..1 (HUD bar).
@@ -735,9 +729,7 @@ func _apply_aero() -> void:
 	var mode_drag := float(mode.get("drag", 1.0))
 	# Slipstream (long-range wake) cuts drag; the active wing adds its mode
 	# multiplier on top (Straight Mode sheds both downforce and drag).
-	var drag_mult := (
-		(1.0 - clampf(aero_wake_drag, 0.0, 1.0) * _wake_drag_cut) * mode_drag
-	)
+	var drag_mult := (1.0 - clampf(aero_wake_drag, 0.0, 1.0) * _wake_drag_cut) * mode_drag
 	var drag_force := _drag_coeff * drag_mult * speed * speed
 	apply_central_force(-velocity.normalized() * drag_force)
 	# Wing balance: per-axle downforce applied at the wheel attach points.

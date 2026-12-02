@@ -174,6 +174,6 @@ func _pick_touch_scale(value: float) -> void:
 	Settings.touch_scale = value
 	Settings.save_settings()
 	for i in range(_touch_buttons.size()):
-		_touch_buttons[i].button_pressed = absf(
-			Settings.touch_scale - float(Settings.TOUCH_SCALES[i])
-		) < 0.01
+		_touch_buttons[i].button_pressed = (
+			absf(Settings.touch_scale - float(Settings.TOUCH_SCALES[i])) < 0.01
+		)

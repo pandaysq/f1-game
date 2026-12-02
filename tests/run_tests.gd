@@ -278,8 +278,7 @@ func _test_vehicle_visuals() -> void:
 		absf(bottom - (-0.47)) < 0.03, "body bottom at collision-box level (bottom %.3f)" % bottom
 	)
 	_check(
-		absf(axle_mid_z - (-0.155)) < 0.03,
-		"body axle midpoint matches physics (%.3f)" % axle_mid_z
+		absf(axle_mid_z - (-0.155)) < 0.03, "body axle midpoint matches physics (%.3f)" % axle_mid_z
 	)
 	_check(aabb.size.x > 1.9, "body covers the track width (%.2f m)" % aabb.size.x)
 	car.free()
@@ -884,11 +883,16 @@ func _test_race_logic() -> void:
 		},
 	]
 	var ahead_i := (zone_i + 1) % track.point_count()
+	# 0.12.2 audit: alpha_loop spacing (~10 m) equals the 0.12 dirty-air
+	# window; half-segment placement keeps the pair strictly inside it.
+	var ahead_pos := track.points[ahead_i].lerp(
+		track.points[(ahead_i - 1 + track.point_count()) % track.point_count()], 0.45
+	)
 	(
 		states
 		. append(
 			{
-				"pos": track.points[ahead_i],
+				"pos": ahead_pos,
 				"forward": track.direction_at(ahead_i),
 				"speed": 70.0,
 			}

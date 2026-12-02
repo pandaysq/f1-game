@@ -117,9 +117,7 @@ static func _build_body(visuals: Node3D, livery: Color, data: Dictionary) -> boo
 		axle_z += (basis * center).z
 	axle_z /= float(tires.size())
 	var offset := Vector3(
-		-body_aabb.get_center().x,
-		BODY_BOTTOM_Y - body_aabb.position.y,
-		BODY_MID_Z - axle_z
+		-body_aabb.get_center().x, BODY_BOTTOM_Y - body_aabb.position.y, BODY_MID_Z - axle_z
 	)
 	var merged := _merged_body(body, livery, offset)
 	# calibration output for the audit test (AABB centre is not the axle line)
@@ -141,12 +139,17 @@ static func _collect_tires(body: Node3D) -> Array:
 		if n is Node3D and BODY_TIRE_NODES.has(String(n.name)):
 			var rel := _relative_transform(body, n as Node3D)
 			var aabb := _subtree_aabb(n as Node3D, rel)
-			result.append({
-				"node": n,
-				"rel": rel,
-				"center": aabb.get_center(),
-				"size": aabb.size,
-			})
+			(
+				result
+				. append(
+					{
+						"node": n,
+						"rel": rel,
+						"center": aabb.get_center(),
+						"size": aabb.size,
+					}
+				)
+			)
 			continue
 		for c in n.get_children():
 			stack.append(c)
@@ -262,9 +265,10 @@ static func _detach(node: Node) -> void:
 
 
 static func _vehicle_data() -> Dictionary:
-	return JSON.parse_string(
-		FileAccess.get_file_as_string("res://assets/data/vehicle.json")
-	) as Dictionary
+	return (
+		JSON.parse_string(FileAccess.get_file_as_string("res://assets/data/vehicle.json"))
+		as Dictionary
+	)
 
 
 static func _wheel_positions(data: Dictionary) -> Array:

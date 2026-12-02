@@ -27,6 +27,11 @@ const AI_LEVELS := ["rookie", "pro", "legend"]
 const WEATHER_TYPES := ["dry", "light", "heavy"]
 const TYRE_COMPOUNDS := ["slick", "inter", "wet"]
 
+## Touch control size multipliers (0.11.1): 0.85 small, 1.0 normal,
+## 1.15 large. TouchControls derives the actual button sizes from the
+## screen and multiplies them by this preference.
+const TOUCH_SCALES := [0.85, 1.0, 1.15]
+
 ## Assist flags. All individual toggles per master prompt section 4.
 ## Defaults chosen for a new player: forgiving but honest physics.
 var assists: Dictionary = {
@@ -59,10 +64,9 @@ var race: Dictionary = {
 ## Haptic feedback on touch devices (crash, nitro pulse, green flag).
 var vibration: bool = true
 
-## Touch control size multiplier (0.11.1): 0.85 small, 1.0 normal,
+## Touch control size preference (0.11.1): 0.85 small, 1.0 normal,
 ## 1.15 large. TouchControls derives the actual button sizes from the
-## screen and multiplies them by this preference.
-const TOUCH_SCALES := [0.85, 1.0, 1.15]
+## screen and multiplies them by this TOUCH_SCALES preference.
 var touch_scale: float = 1.0
 
 ## FPS chip in the race HUD (device fps testing, 0.10.2).
