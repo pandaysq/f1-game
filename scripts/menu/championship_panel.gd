@@ -15,6 +15,7 @@ var _level_choices: Array = []  # Settings.AI_LEVELS
 
 var _round_buttons: Dictionary = {}
 var _tyre_buttons: Dictionary = {}
+var _pit_buttons: Dictionary = {}
 var _tyre_current := TyreCompound.DEFAULT_COMPOUND
 var _lap_buttons: Dictionary = {}
 var _level_buttons: Dictionary = {}
@@ -73,6 +74,7 @@ func rebuild(keep_confirm: bool = false) -> void:
 	_lap_buttons.clear()
 	_level_buttons.clear()
 	_tyre_buttons.clear()
+	_pit_buttons.clear()
 
 	var dim := ColorRect.new()
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -166,9 +168,22 @@ func _build_active(box: VBoxContainer, state: Dictionary, round_info: Dictionary
 	for i in range(table.size()):
 		right.add_child(_standing_row(i, table[i]))
 
-	box.add_child(
+	var setup_row := HBoxContainer.new()
+	setup_row.add_theme_constant_override("separation", 18)
+	setup_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	setup_row.add_child(
 		_choice_row("YOUR TYRES", TyreCompound.COMPOUNDS, _tyre_buttons, _pick_tyre, _tyre_current)
 	)
+	setup_row.add_child(
+		_choice_row(
+			"PIT STOPS",
+			["on", "off"],
+			_pit_buttons,
+			_pick_pit_stops,
+			"on" if bool(Settings.race.get("pit_stops", true)) else "off"
+		)
+	)
+	box.add_child(setup_row)
 	var round_kind := WeatherState.sanitize(str(round_info.get("weather", "dry")))
 	var weather_row := HBoxContainer.new()
 	weather_row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -247,6 +262,11 @@ func _pick_level(value: String) -> void:
 func _pick_tyre(value: String) -> void:
 	_tyre_current = TyreCompound.sanitize(value)
 	Settings.race["tyre"] = _tyre_current
+	Settings.save_settings()
+
+
+func _pick_pit_stops(value: String) -> void:
+	Settings.race["pit_stops"] = value == "on"
 	Settings.save_settings()
 
 
