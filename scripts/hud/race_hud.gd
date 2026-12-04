@@ -40,6 +40,7 @@ var _message_label: Label
 var _message_sub: Label
 var _message_tween: Tween
 var _standings_box: VBoxContainer
+var _hud_column: VBoxContainer  # tower column: standings + pit panel (no overlap)
 var _standings_rows: Dictionary = {}  # car_index -> {pos, gap} labels
 var _last_order: Array = []
 var _gap_next_ms := 0  # gap column refresh gate (audit: dirty-check, 4 Hz)
@@ -163,8 +164,6 @@ func _init(
 	weather_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	status_row.add_child(weather_label)
 
-	_build_pit_panel()
-
 	# bottom-left strip: speed + gear
 	var strip := PanelContainer.new()
 	strip.add_theme_stylebox_override("panel", F1Theme.panel_style())
@@ -194,11 +193,17 @@ func _init(
 	_gear_label.text = "N"
 	unit_box.add_child(_gear_label)
 
-	# standings tower under the HUD tower: one slab per driver (0.9.0)
+	# standings tower under the HUD tower: one slab per driver (0.9.0).
+	# The pit panel lives in the same column, below the standings, so the
+	# request controls can never cover the leaderboard on a phone.
+	_hud_column = VBoxContainer.new()
+	_hud_column.add_theme_constant_override("separation", 10)
+	_hud_column.position = Vector2(24, 178)
+	add_child(_hud_column)
 	_standings_box = VBoxContainer.new()
 	_standings_box.add_theme_constant_override("separation", 3)
-	_standings_box.position = Vector2(24, 178)
-	add_child(_standings_box)
+	_hud_column.add_child(_standings_box)
+	_build_pit_panel()
 
 	_message_box = HBoxContainer.new()
 	_message_box.anchor_left = 0.5
@@ -408,9 +413,8 @@ func _refresh_compound_chip() -> void:
 func _build_pit_panel() -> void:
 	_pit_panel = PanelContainer.new()
 	_pit_panel.add_theme_stylebox_override("panel", F1Theme.panel_style())
-	_pit_panel.position = Vector2(24.0, 188.0)
 	_pit_panel.visible = _session.pit_required()
-	add_child(_pit_panel)
+	_hud_column.add_child(_pit_panel)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 5)
 	_pit_panel.add_child(box)

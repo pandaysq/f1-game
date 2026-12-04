@@ -56,15 +56,25 @@ func _init(launch_mode: String) -> void:
 	)
 
 	if _mode == "race":
+		var columns := HBoxContainer.new()
+		columns.add_theme_constant_override("separation", 28)
+		columns.alignment = BoxContainer.ALIGNMENT_CENTER
+		box.add_child(columns)
+		var left := VBoxContainer.new()
+		left.add_theme_constant_override("separation", 8)
+		columns.add_child(left)
+		var right := VBoxContainer.new()
+		right.add_theme_constant_override("separation", 8)
+		columns.add_child(right)
 		var laps: Array = []
 		for v in Settings.LAP_CHOICES:
 			laps.append(str(v))
-		box.add_child(
+		left.add_child(
 			_section_block(
 				"LAPS", laps, _lap_buttons, _pick_laps, str(int(Settings.race.get("laps", 5))), 96.0
 			)
 		)
-		box.add_child(
+		left.add_child(
 			_section_block(
 				"AI DIFFICULTY",
 				Settings.AI_LEVELS,
@@ -74,7 +84,7 @@ func _init(launch_mode: String) -> void:
 				130.0
 			)
 		)
-		box.add_child(
+		left.add_child(
 			_section_block(
 				"QUALIFYING",
 				["on", "off"],
@@ -84,7 +94,7 @@ func _init(launch_mode: String) -> void:
 				96.0
 			)
 		)
-		box.add_child(
+		right.add_child(
 			_section_block(
 				"PIT STOPS",
 				["on", "off"],
@@ -94,7 +104,7 @@ func _init(launch_mode: String) -> void:
 				96.0
 			)
 		)
-		box.add_child(
+		right.add_child(
 			_section_block(
 				"TYRES",
 				Settings.TYRE_COMPOUNDS,
@@ -104,7 +114,7 @@ func _init(launch_mode: String) -> void:
 				110.0
 			)
 		)
-		box.add_child(
+		right.add_child(
 			_section_block(
 				"WEATHER",
 				Settings.WEATHER_TYPES,
