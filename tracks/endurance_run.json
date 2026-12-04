@@ -5248,6 +5248,18 @@
    "end_index": 637
   }
  ],
+ "pit_lane": {
+  "side": "right",
+  "entry_index": 690,
+  "exit_index": 22,
+  "offset_m": 18.0,
+  "width_m": 10.0,
+  "limiter_kph": 80,
+  "taper_m": 45,
+  "box_start_m": 55,
+  "box_gap_m": 8,
+  "stop_time_s": 2.5
+ },
  "camera_points": [],
  "scenery": {
   "grandstands": [],

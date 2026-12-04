@@ -12,6 +12,7 @@ var _track_buttons: Dictionary = {}
 var _lap_buttons: Dictionary = {}
 var _level_buttons: Dictionary = {}
 var _qualify_buttons: Dictionary = {}
+var _pit_buttons: Dictionary = {}
 var _tyre_buttons: Dictionary = {}
 var _weather_buttons: Dictionary = {}
 
@@ -80,6 +81,16 @@ func _init(launch_mode: String) -> void:
 				_qualify_buttons,
 				_pick_qualifying,
 				"on" if bool(Settings.race.get("qualifying", true)) else "off",
+				96.0
+			)
+		)
+		box.add_child(
+			_section_block(
+				"PIT STOPS",
+				["on", "off"],
+				_pit_buttons,
+				_pick_pit_stops,
+				"on" if bool(Settings.race.get("pit_stops", true)) else "off",
 				96.0
 			)
 		)
@@ -214,6 +225,13 @@ func _pick_qualifying(value: String) -> void:
 	Settings.race["qualifying"] = value == "on"
 	Settings.save_settings()
 	_sync_buttons(_qualify_buttons, value)
+
+
+func _pick_pit_stops(value: String) -> void:
+	Sfx.select()
+	Settings.race["pit_stops"] = value == "on"
+	Settings.save_settings()
+	_sync_buttons(_pit_buttons, value)
 
 
 func _pick_tyre(compound: String) -> void:

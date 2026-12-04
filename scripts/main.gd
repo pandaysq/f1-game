@@ -49,6 +49,7 @@ var ghost_car: GhostCar
 var ghost_recorder := GhostRecorder.new()
 var rain_fx: RainFx
 var weather_kind := "dry"
+var race_pit: RacePit
 var _race_states: Array = []  # dict pool reused per tick (no churn at 120 Hz)
 var _fps_label: Label = null  # always-on FPS chip (Settings.show_fps)
 var _fps_next_ms := 0
@@ -216,6 +217,7 @@ func _setup_race() -> void:
 		return
 		# race setup overrides (0.6.0): laps + AI difficulty from Settings.race
 	config["laps"] = clampi(int(Settings.race.get("laps", 5)), 1, 99)
+	config["pit_stops"] = bool(Settings.race.get("pit_stops", true))
 	weather_kind = _resolve_weather_kind()
 	var wetness := WeatherState.wetness(weather_kind)
 	print("[race] weather=%s wetness=%.2f" % [weather_kind, wetness])
@@ -288,6 +290,8 @@ func _setup_race() -> void:
 	race_hud = RaceHud.new(cars[0], session, 0, weather_kind)
 	add_child(race_hud)
 	race_hud.attach_minimap(track, cars)
+	race_pit = RacePit.new()
+	race_pit.setup(track, session, cars, drivers, race_hud, weather_kind)
 	race_hud.visible = not qualify_enabled
 	touch_controls = TouchControls.new()
 	add_child(touch_controls)
@@ -331,7 +335,7 @@ func _begin_qualifying(grid: Array[Transform3D]) -> void:
 		track_limits,
 		race_hud,
 		touch_controls,
-		_championship_names(),
+		RaceRecords.championship_names(_mode),
 		grid
 	)
 	qualifying.finished.connect(_on_qualifying_finished)
@@ -443,6 +447,7 @@ func _update_race(delta: float) -> void:
 				"shift_up": false,
 				"shift_down": false,
 			}
+	race_pit.update(delta)
 	for i in range(cars.size()):
 		var state: Dictionary = _race_states[i]
 		state["pos"] = cars[i].global_transform.origin
@@ -461,9 +466,9 @@ func _update_race(delta: float) -> void:
 	if not _race_over and not session.classification.is_empty():
 		_race_over = true
 		Sfx.finish()
-		var champ := _record_championship() if _mode == "championship" else {}
-		race_hud.show_results(session.classification, _championship_names(), champ)
-		_record_career()
+		var champ := RaceRecords.record_championship(session) if _mode == "championship" else {}
+		race_hud.show_results(session.classification, RaceRecords.championship_names(_mode), champ)
+		RaceRecords.record_career(track_id, session)
 		print("[race] classified, career recorded")
 
 
@@ -485,6 +490,10 @@ func _update_feedback(delta: float) -> void:
 ## Track-limits: measures the player against the road edge (road + margin).
 func _update_track_limits(delta: float) -> void:
 	if track == null or cars.is_empty():
+		return
+	# The pit lane sits outside the road edge by design; do not book track
+	# limits cuts while the player is on a stop (0.14.0).
+	if race_pit != null and race_pit.player_in_pit():
 		return
 	var progress := 0.0
 	if _mode == "tt" and tt_session != null:
@@ -522,6 +531,7 @@ func _on_tt_lap_completed(lap_time: float, is_best: bool) -> void:
 func _on_race_lap_completed(car_index: int, _lap_time: float) -> void:
 	if car_index == 0:
 		track_limits.reset_lap()
+	race_pit.on_lap_completed(car_index)
 
 
 func _on_cut_committed(count: int) -> void:
@@ -550,50 +560,6 @@ func _on_player_contact(_body: Node) -> void:
 	Vibration.crash(strength)
 
 
-## Career-lite: persist the finished race result (player only, 0.6.0).
-func _record_career() -> void:
-	for entry in session.classification:
-		if int(entry.get("car_index", -1)) != 0:
-			continue
-		CareerStore.record_race(
-			track_id,
-			"race",
-			int(entry.get("position", 99)),
-			session.car_count,
-			float(entry.get("best_lap", -1.0)),
-			session.total_laps
-		)
-		return
-
-
-## Championship: append the finished round to the season (0.8.0). Returns
-## {standings, season_done, round_index} for the results screen, {} outside
-## championship mode / on failure.
-func _record_championship() -> Dictionary:
-	var store := ChampionshipStore.new()
-	var result := store.record_result(session.classification)
-	if result.is_empty():
-		push_warning("[championship] result not recorded (no active season?)")
-		return {}
-	print(
-		(
-			"[championship] round %d recorded, done=%s"
-			% [int(result.get("round_index", 0)) + 1, str(result.get("season_done", false))]
-		)
-	)
-	return result
-
-
-## Fictional driver names of the current season for the results screen
-## (empty outside championship mode - HUD falls back to YOU / AI<i>).
-func _championship_names() -> Array:
-	if _mode != "championship":
-		return []
-	var state := ChampionshipStore.new().state()
-	var names: Variant = state.get("names", [])
-	return names if names is Array else []
-
-
 ## Visual QA: fabricate a classified race through the real results path so
 ## the classification screen (and the championship table in 0.8.0) can be
 ## screenshotted without driving laps under software GL. Writes the round to
@@ -616,8 +582,8 @@ func _fake_race_result() -> void:
 			)
 		)
 	_race_over = true
-	var champ := _record_championship() if _mode == "championship" else {}
-	race_hud.show_results(session.classification, _championship_names(), champ)
+	var champ := RaceRecords.record_championship(session) if _mode == "championship" else {}
+	race_hud.show_results(session.classification, RaceRecords.championship_names(_mode), champ)
 	print("[race] fake result shown (APEX_FAKE_RESULT)")
 
 
@@ -899,6 +865,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		if qualifying.skip_results():
 			get_viewport().set_input_as_handled()
 			return
+	# Keyboard shortcut for the mobile PIT button (0.14.0).
+	if (
+		event is InputEventKey
+		and event.pressed
+		and not event.echo
+		and (event as InputEventKey).physical_keycode == KEY_P
+		and race_pit != null
+		and not _race_over
+	):
+		race_pit.toggle_request()
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("reset_car"):
 		_reset_car()
 
@@ -915,6 +893,9 @@ func _unhandled_input(event: InputEvent) -> void:
 func _reset_car() -> void:
 	if cars.is_empty() or track == null or _race_over or _qualifying:
 		return
+	# A reset cancels the current pit visit (the limiter must not stick on).
+	if race_pit != null:
+		race_pit.reset_player_visit()
 	var now := Time.get_ticks_msec()
 	if now < _reset_ready_ms:
 		return

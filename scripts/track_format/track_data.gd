@@ -11,6 +11,9 @@ var banking: Array[float] = []
 var surfaces: Dictionary = {}  # name -> {grip: float}
 var timing_lines: Array[Dictionary] = []  # {name, index}
 var drs_zones: Array[Dictionary] = []  # {start_index, end_index}
+## Optional pit lane definition (0.14.0). See tracks/README.md. Empty means
+## the track has no pit lane and race pit stops are disabled there.
+var pit_lane: Dictionary = {}
 var spawn_index: int = 0
 var spawn_offset_lateral: float = 0.0
 var grid_slots: Array[Vector3] = []  # world-space road positions, pole first
@@ -54,6 +57,10 @@ static func parse(text: String, source_path: String = "") -> TrackData:
 
 	for zone_v: Variant in d.get("drs_zones", []):
 		track.drs_zones.append(zone_v as Dictionary)
+
+	var pit_v: Variant = d.get("pit_lane", {})
+	if pit_v is Dictionary:
+		track.pit_lane = (pit_v as Dictionary).duplicate(true)
 
 	var spawn: Dictionary = d.get("spawn", {})
 	track.spawn_index = int(spawn.get("point_index", 0))

@@ -8,6 +8,7 @@ extends Node
 ## off-track or stuck; the race resets it.
 
 signal reset_requested
+signal pit_completed
 
 const WHEELBASE_M := 3.1
 const V_TOP_MPS := 94.0
@@ -47,6 +48,20 @@ var seed_value: int = 0
 ## Deterministic per-seed qualifying spread (±1.2%), so identical AI
 ## difficulty settings still produce an ordered grid instead of a tie.
 var quali_bias: float = 0.0
+
+## Pit lane autopilot (0.14.0). The race director configures the lane and box
+## slot once, then calls request_pit() near the start line; the driver brakes
+## for the entry, follows the lane at the limiter, stops in its box for the
+## service and rejoins after the exit.
+var pit_lane: PitLane = null
+var pit_box_m := 0.0
+var pit_requested := false
+var pit_done := false
+var pit_state := ""  # "" racing, "lane", "stopped", "out"
+var pit_compound := "medium"
+var _pit_along := 0.0
+var _pit_hint := -1
+var _pit_stop_left := 0.0
 
 var _index := 0
 var _offset_cmd := 0.0
@@ -117,44 +132,73 @@ func setup(
 	}
 
 
+## Wire the pit lane and this driver's box slot (0.14.0). Called once by
+## the race director after the grid is built.
+func configure_pit(lane: PitLane, box_m: float) -> void:
+	pit_lane = lane
+	pit_box_m = box_m
+
+
+## Ask for a stop; the next lane entry on this lap (or a later one if the
+## entry is already behind) is taken. The compound is fitted during service.
+func request_pit(compound: String = "medium") -> void:
+	if pit_lane == null or not pit_lane.valid or pit_done:
+		return
+	pit_requested = true
+	pit_compound = TyreCompound.sanitize(compound)
+
+
 func _physics_process(delta: float) -> void:
 	if car == null or line == null or profile == null:
 		return
 	if not frozen:
 		var v_fwd := _forward_speed()
-		_recovery_tick(v_fwd, delta)
-		# decisions at 30 Hz (0.10.2): pure-pursuit steering and the throttle
-		# envelope change slowly next to the physics tick; between decisions
-		# the last commanded values are reused as-is
-		_decision_countdown -= 1
-		if _decision_countdown <= 0:
-			_decision_countdown = _decision_ticks
-			_update_index()
-			var steer := _steering(v_fwd, delta)
-			# the profile already IS the achievable speed at this point (its own
-			# backward pass is monotone); re-deriving a windowed limit here jumps
-			# non-monotonically and caused late braking into the hairpin
-			var target := profile.at(_index) * _pace
-			var throttle := clampf((target - v_fwd) / 6.0, 0.0, 1.0)
-			var brake := clampf((v_fwd - target) * 0.5, 0.0, 1.0)
-			# Traffic avoidance: lift/brake when the car directly ahead is
-			# slower and the driver is not yet alongside. The race director
-			# supplies the value; it fades once the pass is committed.
-			brake = maxf(brake, clampf(traffic_brake, 0.0, 1.0))
-			# corner power budget: full throttle mid-corner at 25+ m/s trips the
-			# traction limit (combined slip); scale throttle by the unused grip
-			var k_now := absf(line.curvature[_index])
-			var a_lat := v_fwd * v_fwd * k_now
-			var a_budget := _mu_eff * 9.81 * 1.4
-			if a_budget > 0.1:
-				throttle *= sqrt(clampf(1.0 - a_lat * a_lat / (a_budget * a_budget), 0.0, 1.0))
-			if brake > 0.05:
-				throttle = 0.0
-			_cmd_throttle = throttle
-			_cmd_brake = brake
-			_input_buffer["steer"] = _steer_cmd
-			_input_buffer["throttle"] = _cmd_throttle
-			_input_buffer["brake"] = brake
+		if pit_state != "":
+			_pit_tick(delta, v_fwd)
+		else:
+			_recovery_tick(v_fwd, delta)
+			# decisions at 30 Hz (0.10.2): pure-pursuit steering and the throttle
+			# envelope change slowly next to the physics tick; between decisions
+			# the last commanded values are reused as-is
+			_decision_countdown -= 1
+			if _decision_countdown <= 0:
+				_decision_countdown = _decision_ticks
+				_update_index()
+				var steer := _steering(v_fwd, delta)
+				# the profile already IS the achievable speed at this point (its own
+				# backward pass is monotone); re-deriving a windowed limit here jumps
+				# non-monotonically and caused late braking into the hairpin
+				var target := profile.at(_index) * _pace
+				# Pit approach (0.14.0): brake on a constant-deceleration ramp so
+				# the car reaches the limiter exactly at the entry line.
+				if pit_requested and pit_lane != null and pit_lane.valid:
+					var pit_dist := _pit_entry_distance()
+					if pit_dist > 0.0 and pit_dist < 520.0:
+						var a_pit := _mu_eff * 9.81 * 1.1
+						var lim := pit_lane.limiter_mps
+						target = minf(target, sqrt(lim * lim + 2.0 * a_pit * pit_dist))
+						if pit_dist < 15.0:
+							_begin_pit_lane()
+				var throttle := clampf((target - v_fwd) / 6.0, 0.0, 1.0)
+				var brake := clampf((v_fwd - target) * 0.5, 0.0, 1.0)
+				# Traffic avoidance: lift/brake when the car directly ahead is
+				# slower and the driver is not yet alongside. The race director
+				# supplies the value; it fades once the pass is committed.
+				brake = maxf(brake, clampf(traffic_brake, 0.0, 1.0))
+				# corner power budget: full throttle mid-corner at 25+ m/s trips the
+				# traction limit (combined slip); scale throttle by the unused grip
+				var k_now := absf(line.curvature[_index])
+				var a_lat := v_fwd * v_fwd * k_now
+				var a_budget := _mu_eff * 9.81 * 1.4
+				if a_budget > 0.1:
+					throttle *= sqrt(clampf(1.0 - a_lat * a_lat / (a_budget * a_budget), 0.0, 1.0))
+				if brake > 0.05:
+					throttle = 0.0
+				_cmd_throttle = throttle
+				_cmd_brake = brake
+				_input_buffer["steer"] = _steer_cmd
+				_input_buffer["throttle"] = _cmd_throttle
+				_input_buffer["brake"] = brake
 	else:
 		_input_buffer["steer"] = 0.0
 		_input_buffer["throttle"] = 0.0
@@ -166,6 +210,7 @@ func _physics_process(delta: float) -> void:
 	car.overtake_requested = (
 		overtake_available
 		and not frozen
+		and pit_state == ""
 		and _input_buffer["brake"] < 0.2
 		and car.aero_mode == "straight"
 		and car.overtake_left_mj > 0.02
@@ -198,6 +243,119 @@ func _update_index() -> void:
 			best_d = d
 			best = i
 	_index = best
+
+
+# ------------------------------------------------------------------ pit lane
+
+
+## Forward distance along the racing line to the pit entry, metres. Returns a
+## huge value once the entry is behind (distance_between wraps), which keeps
+## the approach brake inactive until the next lap.
+func _pit_entry_distance() -> float:
+	if pit_lane == null or not pit_lane.valid:
+		return -1.0
+	var n := line.points.size()
+	return line.distance_between(_index, posmod(pit_lane.entry_index, n))
+
+
+## Switch from racing to the pit lane autopilot just before the entry.
+func _begin_pit_lane() -> void:
+	pit_state = "lane"
+	_pit_hint = -1
+	_pit_along = 0.0
+	_stuck_seconds = 0.0
+	_decision_countdown = 0
+	if car != null:
+		car.pit_limiter_mps = pit_lane.limiter_mps
+
+
+## Lane autopilot: pure-pursuit steering along PitLane points, limiter speed,
+## automatic stop in the box, then a limiter climb to the exit. Recovery is
+## deliberately skipped: 18 m off the centerline the race line watchdog would
+## treat the pit lane as grass and reset the car.
+func _pit_tick(delta: float, v_fwd: float) -> void:
+	if pit_lane == null or not pit_lane.valid:
+		_exit_pit()
+		return
+	if pit_state == "stopped":
+		_input_buffer["throttle"] = 0.0
+		_input_buffer["brake"] = 1.0
+		_input_buffer["steer"] = 0.0
+		_pit_stop_left -= delta
+		if _pit_stop_left <= 0.0:
+			car.reset_tyres(pit_compound)
+			pit_done = true
+			pit_requested = false
+			pit_state = "out"
+			car.pit_limiter_mps = pit_lane.limiter_mps
+			pit_completed.emit()
+		return
+	if v_fwd < 0.5:
+		_stuck_seconds += delta
+		# Queues behind a car being serviced are normal: only give up after a
+		# long stall, then retry on the next lap (12 s covers ~3 services).
+		if _stuck_seconds > 12.0:
+			_stuck_seconds = 0.0
+			_exit_pit()
+			reset_requested.emit()
+			return
+	else:
+		_stuck_seconds = 0.0
+	_decision_countdown -= 1
+	if _decision_countdown > 0:
+		return
+	_decision_countdown = _decision_ticks
+	var hit := pit_lane.nearest(car.global_transform.origin, _pit_hint)
+	if hit.is_empty():
+		_exit_pit()
+		return
+	_pit_hint = int(hit["index"])
+	_pit_along = maxf(_pit_along, float(hit["along"]))
+	var state_exit := pit_state == "out"
+	var target_speed := pit_lane.limiter_mps
+	if not state_exit:
+		target_speed = minf(target_speed, pit_lane.approach_speed(pit_box_m, _pit_along))
+		# At/past the box and slow enough: the service starts here. The window
+		# catches a car that rolled a few metres past the painted box.
+		if _pit_along >= pit_box_m - 0.5 and v_fwd < 6.0:
+			pit_state = "stopped"
+			_pit_stop_left = pit_lane.stop_time_s
+			_input_buffer["throttle"] = 0.0
+			_input_buffer["brake"] = 1.0
+			_input_buffer["steer"] = 0.0
+			return
+	var look := clampf(7.0 + v_fwd * 0.7, 10.0, 28.0)
+	var aim := pit_lane.look_ahead(_pit_along, look)
+	var to_target: Vector3 = aim["pos"] - car.global_transform.origin
+	var fwd := -car.global_transform.basis.z
+	var right := car.global_transform.basis.x
+	var alpha := atan2(to_target.dot(right), to_target.dot(fwd))
+	var steer_angle := atan2(2.0 * WHEELBASE_M * sin(alpha), maxf(look, 0.5))
+	var max_steer := car._max_steer_angle(v_fwd)
+	steer_angle = clampf(steer_angle, -max_steer, max_steer)
+	var steer := clampf(steer_angle / maxf(max_steer, 0.01), -1.0, 1.0)
+	steer = move_toward(_steer_cmd, steer, 3.0 * delta * float(_decision_ticks))
+	_steer_cmd = steer
+	var throttle := clampf((target_speed - v_fwd) / 6.0, 0.0, 1.0)
+	var brake := clampf((v_fwd - target_speed) * 0.5, 0.0, 1.0)
+	_input_buffer["steer"] = steer
+	_input_buffer["throttle"] = 0.0 if brake > 0.05 else throttle
+	_input_buffer["brake"] = brake
+	# Exit: the lane has merged back into the centerline, hand control back
+	# to the racing line. pit_requested is already false after a service.
+	if _pit_along >= pit_lane.total_length - 3.0:
+		_exit_pit()
+
+
+## Leave pit mode (service done, missed entry, or watchdog reset) and let the
+## racing-line logic reacquire the line on the next decision.
+func _exit_pit() -> void:
+	pit_state = ""
+	if car != null:
+		car.pit_limiter_mps = 0.0
+	_searched = false
+	_offset_cmd = base_offset_m
+	_decision_countdown = 0
 
 
 func _steering(v_fwd: float, dt: float) -> float:

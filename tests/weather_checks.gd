@@ -1,6 +1,6 @@
 extends RefCounted
 ## Weather 0.10.0 checks: WeatherState kinds / wetness / calendar determinism,
-## TyreCompound grip & wear ordering (dry + slick must stay the untouched
+## TyreCompound grip & wear ordering (dry + medium must stay the untouched
 ## 0.9.0 physics), the championship weather schedule, and the RaceSession
 ## interval / laps-behind math behind the new tower gap column.
 ## Call WeatherChecks.run(check, root).
@@ -59,17 +59,26 @@ static func _test_weather_state(check: Callable) -> void:
 
 
 static func _test_compound(check: Callable) -> void:
-	check.call(TyreCompound.is_valid("slick"), "slick is a compound")
+	check.call(TyreCompound.is_valid("slick"), "slick remains a valid alias")
 	check.call(
 		TyreCompound.is_valid("inter") and TyreCompound.is_valid("wet"), "rain compounds valid"
 	)
-	check.call(TyreCompound.sanitize("slk") == "slick", "compound sanitize falls back")
+	check.call(TyreCompound.sanitize("slick") == "medium", "slick alias maps to medium")
+	check.call(TyreCompound.sanitize("slk") == "medium", "compound sanitize falls back")
 	check.call(
-		is_equal_approx(TyreCompound.grip("slick", 0.0), 1.0),
-		"dry + slick is exactly the old physics (1.0)"
+		is_equal_approx(TyreCompound.grip("medium", 0.0), 1.0),
+		"dry + medium is exactly the old physics (1.0)"
 	)
 	check.call(
-		TyreCompound.grip("slick", 1.0) < TyreCompound.grip("inter", 1.0),
+		TyreCompound.grip("soft", 0.0) > TyreCompound.grip("medium", 0.0),
+		"soft grips more than medium"
+	)
+	check.call(
+		TyreCompound.grip("hard", 0.0) < TyreCompound.grip("medium", 0.0),
+		"hard grips less than medium"
+	)
+	check.call(
+		TyreCompound.grip("medium", 1.0) < TyreCompound.grip("inter", 1.0),
 		"inters beat slicks in heavy rain"
 	)
 	check.call(
@@ -77,18 +86,32 @@ static func _test_compound(check: Callable) -> void:
 		"wets beat inters in heavy rain"
 	)
 	check.call(
-		TyreCompound.grip("slick", 1.0) < TyreCompound.grip("slick", 0.0),
+		TyreCompound.grip("medium", 1.0) < TyreCompound.grip("medium", 0.0),
 		"slicks lose grip in rain"
 	)
 	var damp := TyreCompound.grip("inter", 0.45)
-	check.call(damp > TyreCompound.grip("slick", 0.45), "inters beat slicks on a damp track")
+	check.call(damp > TyreCompound.grip("medium", 0.45), "inters beat slicks on a damp track")
 	check.call(damp > TyreCompound.grip("wet", 0.45), "inters beat wets on a damp track")
-	check.call(TyreCompound.best_for_wetness(0.0) == "slick", "AI picks slicks when dry")
+	check.call(
+		TyreCompound.best_for_wetness(0.0) == "soft", "AI picks the grippiest slick when dry"
+	)
 	check.call(TyreCompound.best_for_wetness(0.45) == "inter", "AI picks inters when damp")
 	check.call(TyreCompound.best_for_wetness(0.85) == "wet", "AI picks wets in heavy rain")
-	check.call(TyreCompound.wear_mult("slick", 0.0) == 1.0, "slick wear untouched on dry")
+	check.call(TyreCompound.strategy_pick(0.0, 2) == "soft", "strategy: soft for a short stint")
+	check.call(TyreCompound.strategy_pick(0.0, 5) == "medium", "strategy: medium normally")
+	check.call(TyreCompound.strategy_pick(0.0, 10) == "hard", "strategy: hard for a long stint")
+	check.call(TyreCompound.strategy_pick(0.45, 10) == "inter", "strategy: inters when damp")
+	check.call(TyreCompound.wear_mult("medium", 0.0) == 1.0, "medium wear untouched on dry")
+	check.call(
+		TyreCompound.wear_mult("soft", 0.0) > TyreCompound.wear_mult("medium", 0.0),
+		"soft wears faster than medium"
+	)
+	check.call(
+		TyreCompound.wear_mult("hard", 0.0) < TyreCompound.wear_mult("medium", 0.0),
+		"hard lasts longer than medium"
+	)
 	check.call(TyreCompound.wear_mult("wet", 0.0) > 1.5, "wets overheat on a dry track")
-	check.call(TyreCompound.wear_mult("slick", 1.0) == 1.0, "slicks wear normally in rain")
+	check.call(TyreCompound.wear_mult("medium", 1.0) == 1.0, "slicks wear normally in rain")
 	var tuned := {"compounds": {"wet": {"grip_wet": 1.05}}}
 	check.call(
 		is_equal_approx(TyreCompound.grip("wet", 1.0, tuned), 1.05),
@@ -96,7 +119,9 @@ static func _test_compound(check: Callable) -> void:
 	)
 	check.call(TyreCompound.letter("inter") == "I", "HUD chip letter (I)")
 	check.call(TyreCompound.label("wet") == "WET", "setup label (WET)")
-	check.call(TyreCompound.color("slick") == TyreCompound.COLORS["slick"], "chip color map works")
+	check.call(
+		TyreCompound.color("medium") == TyreCompound.COLORS["medium"], "chip color map works"
+	)
 
 
 # ---------------------------------------------------------------- intervals

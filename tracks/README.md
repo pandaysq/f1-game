@@ -29,6 +29,18 @@ tracks/alpha_loop.json
   ],
   "spawn": { "point_index": 0, "offset_lateral": 0.0 },
   "drs_zones": [],
+  "pit_lane": {
+    "side": "right",
+    "entry_index": 690,
+    "exit_index": 22,
+    "offset_m": 18.0,
+    "width_m": 10.0,
+    "limiter_kph": 80,
+    "taper_m": 45,
+    "box_start_m": 55,
+    "box_gap_m": 8,
+    "stop_time_s": 2.5
+  },
   "camera_points": [],
   "scenery": { "grandstands": [], "trees_density": 0.2 }
 }
@@ -47,6 +59,13 @@ tracks/alpha_loop.json
   машины развёрнуты по направлению осевой линии у старта.
 - `drs_zones` / `camera_points` / `scenery` — зарезервированы фазами 2/4/9,
   валидатор их не требует.
+- `pit_lane` — необязательный пит-лейн (0.14.0). `side` — `left`/`right`
+  относительно направления движения; `entry_index`/`exit_index` — точки
+  осевой линии, где лейн отходит и возвращается; `offset_m` — смещение осевой
+  лейна от центра трассы; `width_m` — ширина; `limiter_kph` — лимитер;
+  `taper_m` — длина плавного отхода/возврата; `box_start_m` — расстояние от
+  въезда до первого бокса; `box_gap_m` — шаг боксов; `stop_time_s` — время
+  сервиса. Если блока нет, гонка на трассе идёт без пит-стопов.
 
 ## Правила валидации (фаза 1)
 

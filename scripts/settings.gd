@@ -25,7 +25,7 @@ const AI_LEVELS := ["rookie", "pro", "legend"]
 ## Weather kinds and tyre compounds (0.10.0), setup-screen choices.
 ## Values mirror WeatherState.TYPES / TyreCompound.COMPOUNDS.
 const WEATHER_TYPES := ["dry", "light", "heavy"]
-const TYRE_COMPOUNDS := ["slick", "inter", "wet"]
+const TYRE_COMPOUNDS := ["soft", "medium", "hard", "inter", "wet"]
 
 ## Touch control size multipliers (0.11.1): 0.85 small, 1.0 normal,
 ## 1.15 large. TouchControls derives the actual button sizes from the
@@ -57,9 +57,10 @@ var race: Dictionary = {
 	"track": DEFAULT_TRACK,
 	"laps": 5,
 	"difficulty": "pro",
-	"tyre": "slick",
+	"tyre": "medium",
 	"weather": "dry",
 	"qualifying": true,
+	"pit_stops": true,
 }
 
 ## Haptic feedback on touch devices (crash, nitro pulse, green flag).
@@ -133,9 +134,9 @@ func load_settings() -> void:
 		race["difficulty"] = "pro"
 	if not WeatherState.is_valid(str(race.get("weather", "dry"))):
 		race["weather"] = WeatherState.DEFAULT_TYPE
-	if not TyreCompound.is_valid(str(race.get("tyre", "slick"))):
-		race["tyre"] = TyreCompound.DEFAULT_COMPOUND
+	race["tyre"] = TyreCompound.sanitize(str(race.get("tyre", TyreCompound.DEFAULT_COMPOUND)))
 	race["qualifying"] = bool(race.get("qualifying", true))
+	race["pit_stops"] = bool(race.get("pit_stops", true))
 	vibration = bool(cf.get_value("game", "vibration", vibration))
 	var touch_pref: Variant = cf.get_value("game", "touch_scale", touch_scale)
 	if typeof(touch_pref) == TYPE_FLOAT or typeof(touch_pref) == TYPE_INT:

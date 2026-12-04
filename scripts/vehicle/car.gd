@@ -65,6 +65,12 @@ var kerb_level := 0.0
 ## sets them per race; TyreCompound turns them into grip / wear factors.
 var compound: String = TyreCompound.DEFAULT_COMPOUND
 var track_wetness := 0.0
+## Race-only wear scale (0.14.0): pit-stop races use a higher rate so a
+## stint actually matters over a short sprint. 1.0 = the old behaviour.
+var wear_rate_mult := 1.0
+## Pit limiter target in m/s (0 = disabled). The physics step cuts throttle
+## and adds brake when the car is over the target; steering stays live.
+var pit_limiter_mps := 0.0
 
 # dynamic (relaxation-length) slip states per wheel
 var _slip_lon_state: Array[float] = [0.0, 0.0, 0.0, 0.0]
@@ -269,6 +275,7 @@ func _physics_process(delta: float) -> void:
 	sim_time += delta
 	kerb_level = maxf(kerb_level - KERB_DECAY_PER_S * delta, 0.0)
 	var input := _gather_input()
+	pit_limiter_tick(input)
 	if bool(input.get("reverse", false)):
 		toggle_reverse()
 	_update_steering(input, delta)
@@ -300,6 +307,32 @@ func _gather_input() -> Dictionary:
 		}
 	last_input = input
 	return input
+
+
+## Pit limiter (0.14.0): clamp the forward speed to pit_limiter_mps by cutting
+## throttle and adding brake. Steering stays live so the driver keeps the
+## lane; the input dictionary is edited in place (it is either the fresh
+## player dict or the AI's own buffer, which the AI rewrites on its decision).
+func pit_limiter_tick(input: Dictionary) -> void:
+	if pit_limiter_mps <= 0.0:
+		return
+	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
+	if forward_speed > pit_limiter_mps:
+		input["throttle"] = 0.0
+		var over := clampf((forward_speed - pit_limiter_mps) * 0.8 + 0.2, 0.0, 1.0)
+		input["brake"] = maxf(float(input.get("brake", 0.0)), over)
+	elif forward_speed > pit_limiter_mps - 1.0:
+		input["throttle"] = minf(float(input.get("throttle", 0.0)), 0.35)
+
+
+## Fresh tyres of the given compound (0.14.0 pit service): resets the wear of
+## all four wheels and applies the new compound. Unknown names fall back to
+## the default through TyreCompound.sanitize().
+func reset_tyres(new_compound: String = "") -> void:
+	if not new_compound.is_empty():
+		compound = TyreCompound.sanitize(new_compound)
+	for i in range(_wear.size()):
+		_wear[i] = 0.0
 
 
 func _update_steering(input: Dictionary, delta: float) -> void:
@@ -473,7 +506,7 @@ func _step_wheels(input: Dictionary, delta: float) -> void:
 			slip_angle,
 			delta,
 			_tires,
-			TyreCompound.wear_mult(compound, track_wetness, _tires),
+			TyreCompound.wear_mult(compound, track_wetness, _tires) * wear_rate_mult,
 		)
 
 		var axle_bias := bias if _front_mask[i] else 1.0 - bias

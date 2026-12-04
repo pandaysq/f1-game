@@ -25,6 +25,10 @@ var best_lap_time: Array[float] = []
 var finished: Array[bool] = []
 var finish_time: Array[float] = []
 var classification: Array = []
+# Pit stops (0.14.0): race-level flag, per-car stop count and the mandatory
+# stop penalty (+20 s added to the finish time when a car never pits).
+var pit_stops := false
+var pit_count: Array[int] = []
 var _max_progress_since_line: Array[float] = []
 var _last_positions: Array = []
 var _wake_df: Array[float] = []
@@ -51,6 +55,12 @@ func _init(p_track: TrackData, p_config: Dictionary, p_car_count: int) -> void:
 	config = p_config
 	car_count = p_car_count
 	total_laps = maxf(int(p_config.get("laps", 5)), 1)
+	# Pit stops need authored lane data and at least one full in-lap; a track
+	# without one (alpha_loop) keeps racing without them even if the setting
+	# is on.
+	pit_stops = (
+		bool(p_config.get("pit_stops", false)) and not track.pit_lane.is_empty() and total_laps >= 2
+	)
 	var hz := maxf(float(Engine.physics_ticks_per_second), 30.0)
 	_wake_every = maxi(1, int(round(hz / 20.0)))
 	_ahead_every = maxi(1, int(round(hz / 30.0)))
@@ -70,6 +80,8 @@ func _init(p_track: TrackData, p_config: Dictionary, p_car_count: int) -> void:
 	finished.fill(false)
 	finish_time.resize(car_count)
 	finish_time.fill(-1.0)
+	pit_count.resize(car_count)
+	pit_count.fill(0)
 	_max_progress_since_line.resize(car_count)
 	_max_progress_since_line.fill(0.0)
 	_wake_df.resize(car_count)
@@ -129,6 +141,23 @@ func _start_line_index() -> int:
 func start_race() -> void:
 	started = true
 	race_time = 0.0
+
+
+## Pit stops (0.14.0): true when this race enforces at least one stop.
+func pit_required() -> bool:
+	return pit_stops
+
+
+## True when car i still owes its mandatory pit stop.
+func needs_pit(i: int) -> bool:
+	return pit_stops and i >= 0 and i < pit_count.size() and pit_count[i] == 0
+
+
+## Record a completed pit service for car i (called by the pit controller).
+func register_pit_stop(i: int) -> void:
+	if i < 0 or i >= pit_count.size():
+		return
+	pit_count[i] += 1
 
 
 ## Per-tick update. car_states: Array of {pos: Vector3, forward: Vector3,
@@ -403,24 +432,36 @@ func position_of(car_index: int) -> int:
 	return order.find(car_index) + 1
 
 
-## Final classification (race over): array of dicts in finish order.
+## Final classification (race over): array of dicts in finish order. A car
+## that never pits in a pit-stop race gets a 20 s penalty applied to its
+## finish time, so positions are ordered by the adjusted time (0.14.0).
 func _classify() -> void:
-	var order := positions()
-	classification = []
-	for rank in range(order.size()):
-		var i: int = order[rank]
+	var entries: Array = []
+	for i in range(car_count):
+		var penalty := 20.0 if needs_pit(i) else 0.0
 		(
-			classification
+			entries
 			. append(
 				{
-					"position": rank + 1,
 					"car_index": i,
 					"laps": laps_completed[i],
 					"best_lap": best_lap_time[i],
 					"finish_time": finish_time[i],
+					"penalty": penalty,
+					"adjusted_time": finish_time[i] + penalty,
+					"note": "+20s NO PIT STOP" if penalty > 0.0 else "",
 				}
 			)
 		)
+	entries.sort_custom(
+		func(a: Dictionary, b: Dictionary) -> bool:
+			return float(a["adjusted_time"]) < float(b["adjusted_time"])
+	)
+	classification = []
+	for rank in range(entries.size()):
+		var entry: Dictionary = entries[rank]
+		entry["position"] = rank + 1
+		classification.append(entry)
 
 
 func _vehicle_data() -> Dictionary:

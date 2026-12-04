@@ -31,6 +31,9 @@ RacingLine ──→ SpeedProfile ──→ AiDriver (×7) ──→ car.externa
                                 игрок ──→ Input Map (+ Overtake на F)
 
 QualifyingSession (один быстрый круг) ──→ порядок решётки ──→ RaceSession
+PitLane (pit_lane из JSON) ──→ RacePit (обязательный стоп, стратегия AI,
+                               авто-бокс игрока) ──→ AiDriver pit mode
+RaceRecords (career/championship) ──→ экран результатов
 ```
 
 Трассы — данные, не код. Валидатор (`tracks/validate_tracks.gd`) гоняется в CI и

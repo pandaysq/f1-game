@@ -46,6 +46,36 @@ static func validate(track: TrackData) -> Array[String]:
 		if end_i <= start_i:
 			problems.append("drs zone %d..%d must have end > start" % [start_i, end_i])
 
+	if not track.pit_lane.is_empty():
+		problems.append_array(_pit_lane_problems(track))
+
+	return problems
+
+
+## Pit lane block validation (0.14.0): optional data used by race strategy.
+static func _pit_lane_problems(track: TrackData) -> Array[String]:
+	var problems: Array[String] = []
+	var n := track.point_count()
+	var pit := track.pit_lane
+	var side := str(pit.get("side", "")).to_lower()
+	if side != "left" and side != "right":
+		problems.append("pit_lane side must be 'left' or 'right'")
+	var entry_i := int(pit.get("entry_index", -1))
+	var exit_i := int(pit.get("exit_index", -1))
+	if entry_i < 0 or entry_i >= n:
+		problems.append("pit_lane entry_index %d out of range" % entry_i)
+	if exit_i < 0 or exit_i >= n:
+		problems.append("pit_lane exit_index %d out of range" % exit_i)
+	if entry_i == exit_i:
+		problems.append("pit_lane entry_index and exit_index must differ")
+	var offset := float(pit.get("offset_m", 0.0))
+	var width := float(pit.get("width_m", 0.0))
+	if offset <= 0.0 or not is_finite(offset):
+		problems.append("pit_lane offset_m must be > 0")
+	if width <= 2.0 or not is_finite(width):
+		problems.append("pit_lane width_m must be > 2 m")
+	if float(pit.get("limiter_kph", 80.0)) <= 0.0:
+		problems.append("pit_lane limiter_kph must be > 0")
 	return problems
 
 

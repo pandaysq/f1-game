@@ -9,6 +9,9 @@ extends CanvasLayer
 ## replaces string dividers. Big elements sit in corners so thumbs do not
 ## cover them on phones.
 
+signal pit_requested_changed(requested: bool)
+signal compound_picked(compound: String)
+
 var start_lights: StartLights
 
 var _car: Car
@@ -44,6 +47,19 @@ var _hud_next_ms := 0  # per-frame HUD refresh gate (0.10.2, ~15 Hz)
 var _results_root: Control
 var _minimap: MiniMap
 var _cars: Array = []
+# Pit panel (0.14.0): compound choice + request button, shown only when the
+# race enforces a stop (track has a pit lane and the setting is on).
+var _pit_panel: PanelContainer
+var _pit_button: Button
+var _pit_status: Label
+var _pit_compound_buttons: Dictionary = {}
+var _pit_compound_styles: Dictionary = {}
+var _pit_compound := "medium"
+var _pit_requested := false
+var _compound_chip_style: StyleBoxFlat
+var _compound_chip_letter: Label
+var _compound_chip_node: PanelContainer
+var _compound_state := ""
 
 
 func _init(
@@ -147,6 +163,8 @@ func _init(
 	weather_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	status_row.add_child(weather_label)
 
+	_build_pit_panel()
+
 	# bottom-left strip: speed + gear
 	var strip := PanelContainer.new()
 	strip.add_theme_stylebox_override("panel", F1Theme.panel_style())
@@ -230,6 +248,7 @@ func _process(_delta: float) -> void:
 	_update_aero()
 	_update_overtake()
 	_update_tyre()
+	_update_pit_panel()
 	_update_standings()
 	if _minimap != null:
 		var positions: Array[Vector3] = []
@@ -284,6 +303,7 @@ func _update_overtake() -> void:
 
 ## Tyre readout: wheel icon while fresh, worn icon + color code when used up.
 func _update_tyre() -> void:
+	_refresh_compound_chip()
 	var tyre_pct := int(round((1.0 - _car.tire_wear_avg()) * 100.0))
 	_tyre_label.text = "%d%%" % tyre_pct
 	var wanted := "car-wheel" if tyre_pct >= 92 else "flat-tire"
@@ -366,7 +386,140 @@ func _compound_chip() -> PanelContainer:
 	var letter := _styled_label(16, "black", F1Theme.DARK)
 	letter.text = TyreCompound.letter(_car.compound)
 	chip.add_child(letter)
+	_compound_chip_style = style
+	_compound_chip_letter = letter
+	_compound_chip_node = chip
+	_compound_state = _car.compound
 	return chip
+
+
+## Refresh the tower compound chip after a pit stop fits new tyres.
+func _refresh_compound_chip() -> void:
+	if _compound_chip_node == null or _compound_state == _car.compound:
+		return
+	_compound_state = _car.compound
+	_compound_chip_style.bg_color = TyreCompound.color(_car.compound)
+	_compound_chip_node.tooltip_text = TyreCompound.label(_car.compound)
+	_compound_chip_letter.text = TyreCompound.letter(_car.compound)
+
+
+## Pit panel (0.14.0): mandatory-stop status, a PIT request toggle and the
+## compound picker for the next stop. Hidden on tracks without a pit lane.
+func _build_pit_panel() -> void:
+	_pit_panel = PanelContainer.new()
+	_pit_panel.add_theme_stylebox_override("panel", F1Theme.panel_style())
+	_pit_panel.position = Vector2(24.0, 188.0)
+	_pit_panel.visible = _session.pit_required()
+	add_child(_pit_panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 5)
+	_pit_panel.add_child(box)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	box.add_child(row)
+	_pit_button = Button.new()
+	_pit_button.text = "PIT"
+	_pit_button.custom_minimum_size = Vector2(58.0, 30.0)
+	_pit_button.focus_mode = Control.FOCUS_NONE
+	_pit_button.add_theme_font_override("font", F1Theme.font("bold"))
+	_pit_button.add_theme_font_size_override("font_size", 15)
+	_pit_button.add_theme_color_override("font_color", Color.WHITE)
+	_pit_button.add_theme_color_override("font_hover_color", Color.WHITE)
+	var pit_style := StyleBoxFlat.new()
+	pit_style.bg_color = F1Theme.RED
+	pit_style.set_corner_radius_all(3)
+	pit_style.content_margin_left = 10.0
+	pit_style.content_margin_right = 10.0
+	_pit_button.add_theme_stylebox_override("normal", pit_style)
+	_pit_button.add_theme_stylebox_override("hover", pit_style)
+	_pit_button.add_theme_stylebox_override("pressed", pit_style)
+	_pit_button.pressed.connect(_on_pit_pressed)
+	row.add_child(_pit_button)
+	_pit_status = _styled_label(14, "bold", F1Theme.TEXT_DIM)
+	_pit_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(_pit_status)
+	var tyre_row := HBoxContainer.new()
+	tyre_row.add_theme_constant_override("separation", 4)
+	box.add_child(tyre_row)
+	for compound in TyreCompound.COMPOUNDS:
+		tyre_row.add_child(_pit_compound_button(compound))
+	set_pit_compound(_pit_compound)
+
+
+func _pit_compound_button(compound: String) -> Button:
+	var button := Button.new()
+	button.text = TyreCompound.letter(compound)
+	button.custom_minimum_size = Vector2(34.0, 28.0)
+	button.focus_mode = Control.FOCUS_NONE
+	button.add_theme_font_override("font", F1Theme.font("black"))
+	button.add_theme_font_size_override("font_size", 15)
+	button.add_theme_color_override("font_color", F1Theme.DARK)
+	button.add_theme_color_override("font_hover_color", F1Theme.DARK)
+	button.add_theme_color_override("font_pressed_color", F1Theme.DARK)
+	var style := StyleBoxFlat.new()
+	style.bg_color = TyreCompound.color(compound)
+	style.set_corner_radius_all(3)
+	style.set_border_width_all(2)
+	style.border_color = Color(1, 1, 1, 0.0)
+	button.add_theme_stylebox_override("normal", style)
+	button.add_theme_stylebox_override("hover", style)
+	button.add_theme_stylebox_override("pressed", style)
+	button.tooltip_text = TyreCompound.label(compound)
+	button.pressed.connect(_on_compound_pressed.bind(compound))
+	_pit_compound_buttons[compound] = button
+	_pit_compound_styles[compound] = style
+	return button
+
+
+func _on_pit_pressed() -> void:
+	if not _session.pit_required():
+		return
+	if not _pit_requested and not _session.needs_pit(_car_index):
+		return
+	_pit_requested = not _pit_requested
+	_refresh_pit_panel()
+	pit_requested_changed.emit(_pit_requested)
+
+
+func _on_compound_pressed(compound: String) -> void:
+	set_pit_compound(compound)
+	compound_picked.emit(_pit_compound)
+
+
+func set_pit_compound(compound: String) -> void:
+	_pit_compound = TyreCompound.sanitize(compound)
+	for key in _pit_compound_styles:
+		var style: StyleBoxFlat = _pit_compound_styles[key]
+		style.border_color = Color.WHITE if key == _pit_compound else Color(1, 1, 1, 0.0)
+	_refresh_pit_panel()
+
+
+func set_pit_requested(requested: bool) -> void:
+	_pit_requested = requested
+	_refresh_pit_panel()
+
+
+func _refresh_pit_panel() -> void:
+	if _pit_status == null:
+		return
+	if _pit_requested:
+		_pit_status.text = "BOX THIS LAP"
+		_pit_status.add_theme_color_override("font_color", F1Theme.YELLOW)
+	elif _session.needs_pit(_car_index):
+		_pit_status.text = "STOP REQUIRED"
+		_pit_status.add_theme_color_override("font_color", Color(1.0, 0.55, 0.15))
+	else:
+		_pit_status.text = "STOP DONE"
+		_pit_status.add_theme_color_override("font_color", Color(0.35, 0.95, 0.45))
+
+
+func _update_pit_panel() -> void:
+	if _pit_panel == null:
+		return
+	_pit_panel.visible = _session.pit_required()
+	if not _pit_panel.visible:
+		return
+	_refresh_pit_panel()
 
 
 ## Builds the standings slabs once per car index (audit A3: reused and
