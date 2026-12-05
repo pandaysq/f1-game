@@ -574,6 +574,12 @@ func attach_minimap(track: TrackData, cars: Array) -> void:
 	add_child(_minimap)
 
 
+## Racing-line assist overlay on the minimap (0.14.3).
+func set_racing_line(points: Array[Vector3], enabled: bool) -> void:
+	if _minimap != null:
+		_minimap.set_racing_line(points, enabled)
+
+
 ## Center-top flash message: optional icon + text + dim sub-line. The whole
 ## box fades out afterwards: before 0.12.1 the last message ("GO!", "CAMERA")
 ## stayed on screen for the rest of the race.

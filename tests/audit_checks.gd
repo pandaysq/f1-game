@@ -9,7 +9,7 @@ const RACE_CONFIG_PATH := "res://assets/data/race_config.json"
 
 static func run(check: Callable) -> void:
 	print("[audit fixes]")
-	var track := TrackData.load_from("res://tracks/alpha_loop.json")
+	var track := TrackData.load_from("res://tests/fixtures/alpha_loop.json")
 	var config: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(RACE_CONFIG_PATH))
 	var n := track.point_count()
 
@@ -72,7 +72,7 @@ static func _geometric_distance_checks(
 ## B1: body inertia comes from vehicle.json. A3: standings rows are
 ## reused across order changes, never freed/recreated.
 static func _inertia_and_hud_checks(check: Callable, config: Dictionary) -> void:
-	var track := TrackData.load_from("res://tracks/alpha_loop.json")
+	var track := TrackData.load_from("res://tests/fixtures/alpha_loop.json")
 	var car := VehicleFactory.build(Color(0.2, 0.4, 0.9), "AuditCar")
 	# SceneTree scripts get no first frame in _initialize, so _ready never
 	# fires on add_child here — run the production setup body directly.

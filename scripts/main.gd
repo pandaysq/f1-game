@@ -32,6 +32,7 @@ const AI_COLORS := [
 var track: TrackData
 var track_id := "endurance_run"
 var ai_line: RacingLine
+var racing_line_view: RacingLineView
 var cars: Array[Car] = []
 var drivers: Array[AiDriver] = []
 var session: RaceSession
@@ -124,6 +125,7 @@ func _ready() -> void:
 		_setup_time_trial()
 	else:
 		_setup_race()
+	_setup_racing_line()
 	# Audit: cap directional shadow cascades per quality preset — mobile
 	# GPUs spend real time rendering far shadows nobody can see.
 	var shadow_dist := Settings.shadow_max_distance()
@@ -356,6 +358,23 @@ func _begin_race_countdown() -> void:
 	race_hud.show_message("GET READY")
 	if touch_controls != null:
 		touch_controls.set_overtake_enabled(true)
+
+
+## Racing-line assist (0.14.3): a static ribbon on the asphalt plus the same
+## ideal line on the minimap. Built from the AI line so the visual and the
+## bots always agree; the assist toggle only controls visibility.
+func _setup_racing_line() -> void:
+	if ai_line == null or ai_line.points.is_empty():
+		return
+	var enabled := bool(Settings.assists.get("racing_line", false))
+	racing_line_view = RacingLineView.new()
+	add_child(racing_line_view)
+	racing_line_view.build(ai_line.points)
+	racing_line_view.visible = enabled
+	if race_hud != null:
+		race_hud.set_racing_line(ai_line.points, enabled)
+	elif hud != null:
+		hud.set_racing_line(ai_line.points, enabled)
 
 
 func _setup_time_trial() -> void:

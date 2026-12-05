@@ -10,11 +10,10 @@ extends Node
 const SAVE_PATH := "user://settings.cfg"
 
 ## Tracks selectable in the race setup screen (0.6.0). The diorama environment
-## is authored for endurance_run only; other tracks run on the generated
-## scenery. APEX_TRACK env overrides the choice for headless/test runs.
+## is authored for endurance_run; APEX_TRACK can still point at a test track
+## for headless runs, but the player menu lists only the production map.
 const TRACKS := [
 	{"id": "endurance_run", "name": "ENDURANCE RUN", "path": "res://tracks/endurance_run.json"},
-	{"id": "alpha_loop", "name": "ALPHA LOOP", "path": "res://tracks/alpha_loop.json"},
 ]
 const DEFAULT_TRACK := "endurance_run"
 

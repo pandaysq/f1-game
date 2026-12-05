@@ -7,11 +7,11 @@ extends RefCounted
 
 const STATE_PATH := "user://test_weather_state.json"
 const RESULTS_PATH := "user://test_weather_results.json"
-const TRACK_PATH := "res://tracks/alpha_loop.json"
+const TRACK_PATH := "res://tests/fixtures/alpha_loop.json"
 
 const CATALOG: Array = [
 	{"id": "endurance_run", "name": "ENDURANCE RUN", "path": "res://tracks/endurance_run.json"},
-	{"id": "alpha_loop", "name": "ALPHA LOOP", "path": "res://tracks/alpha_loop.json"},
+	{"id": "alpha_loop", "name": "ALPHA LOOP", "path": "res://tests/fixtures/alpha_loop.json"},
 ]
 
 

@@ -14,7 +14,7 @@ const RESULTS_PATH := "user://test_champ_results.json"
 
 const CATALOG: Array = [
 	{"id": "endurance_run", "name": "ENDURANCE RUN", "path": "res://tracks/endurance_run.json"},
-	{"id": "alpha_loop", "name": "ALPHA LOOP", "path": "res://tracks/alpha_loop.json"},
+	{"id": "alpha_loop", "name": "ALPHA LOOP", "path": "res://tests/fixtures/alpha_loop.json"},
 ]
 
 

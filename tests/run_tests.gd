@@ -158,7 +158,7 @@ func _test_ui_restyle() -> void:
 
 func _test_track_validator() -> void:
 	print("[track validator]")
-	var alpha := TrackData.load_from("res://tracks/alpha_loop.json")
+	var alpha := TrackData.load_from("res://tests/fixtures/alpha_loop.json")
 	if alpha == null:
 		_check(false, "alpha_loop.json parses")
 		return
@@ -435,7 +435,7 @@ func _start_classic() -> void:
 func _start_ai_lap() -> void:
 	_world = Node3D.new()
 	root.add_child(_world)
-	var track := TrackData.load_from("res://tracks/alpha_loop.json")
+	var track := TrackData.load_from("res://tests/fixtures/alpha_loop.json")
 	TrackBuilder.build(track, _world)
 	var line := RacingLine.build(track, 2.0, 0.9, 9)
 	var vehicle: Dictionary = JSON.parse_string(
@@ -629,7 +629,7 @@ func _finish() -> void:
 
 func _test_racing_line_and_profile() -> void:
 	print("[racing line + speed profile]")
-	var track := TrackData.load_from("res://tracks/alpha_loop.json")
+	var track := TrackData.load_from("res://tests/fixtures/alpha_loop.json")
 	var line := RacingLine.build(track, 2.0, 0.9, 9)
 	_check(line.points.size() == track.point_count(), "line has one point per track point")
 	var in_bounds := true
@@ -727,7 +727,7 @@ func _test_racing_line_and_profile() -> void:
 
 func _test_race_logic() -> void:
 	print("[race session]")
-	var track := TrackData.load_from("res://tracks/alpha_loop.json")
+	var track := TrackData.load_from("res://tests/fixtures/alpha_loop.json")
 	var config: Dictionary = JSON.parse_string(
 		FileAccess.get_file_as_string("res://assets/data/race_config.json")
 	)

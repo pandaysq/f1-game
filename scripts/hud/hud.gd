@@ -178,6 +178,12 @@ func attach_context(track: TrackData, limits: TrackLimits) -> void:
 	add_child(_minimap)
 
 
+## Racing-line assist overlay on the minimap (0.14.3).
+func set_racing_line(points: Array[Vector3], enabled: bool) -> void:
+	if _minimap != null:
+		_minimap.set_racing_line(points, enabled)
+
+
 ## Center-top flash message: optional icon + text + dim sub-line. Fades out
 ## completely so the last message does not hang over the track.
 func show_message(message: String, icon_name: String = "", sub: String = "") -> void:

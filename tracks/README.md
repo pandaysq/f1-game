@@ -3,14 +3,14 @@
 Трассы — данные, не код. Один файл = одна трасса:
 
 ```
-tracks/alpha_loop.json
+tracks/endurance_run.json
 ```
 
 ## Схема (черновик к фазе 1)
 
 ```json
 {
-  "name": "Alpha Loop",
+  "name": "Endurance Run",
   "closed": true,
   "centerline": [
     { "x": 0.0, "y": 0.0, "z": 0.0, "width": 14.0, "banking_deg": 0.0 },

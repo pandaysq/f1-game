@@ -34,9 +34,9 @@ static func _test_track_registry(
 	check: Callable, settings: Node, settings_script: GDScript
 ) -> void:
 	check.call(settings.track_path("endurance_run") != "", "track registry maps endurance_run")
-	check.call(settings.track_path("alpha_loop") != "", "track registry maps alpha_loop")
+	check.call(settings.track_path("alpha_loop") == "", "alpha_loop removed from the registry")
 	check.call(settings.track_path("nope") == "", "unknown track id maps to empty path")
-	check.call(settings.track_name("alpha_loop") == "ALPHA LOOP", "track display name lookup")
+	check.call(settings.track_name("endurance_run") == "ENDURANCE RUN", "track display name lookup")
 	check.call(settings.track_name("custom") == "CUSTOM", "unknown track name falls back to id")
 	var laps: Array = settings_script.get_script_constant_map().get("LAP_CHOICES", [])
 	var levels: Array = settings_script.get_script_constant_map().get("AI_LEVELS", [])
@@ -177,8 +177,8 @@ static func _test_career_store(check: Callable) -> void:
 
 
 static func _test_hud_widgets(check: Callable, root: Node) -> void:
-	var track_text := FileAccess.get_file_as_string("res://tracks/alpha_loop.json")
-	var track := TrackData.parse(track_text, "res://tracks/alpha_loop.json")
+	var track_text := FileAccess.get_file_as_string("res://tests/fixtures/alpha_loop.json")
+	var track := TrackData.parse(track_text, "res://tests/fixtures/alpha_loop.json")
 	check.call(track != null, "alpha_loop parses for widget checks")
 	if track == null:
 		return
