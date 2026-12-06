@@ -36,6 +36,7 @@ static func build(track: TrackData, parent: Node3D) -> Node3D:
 		_build_road(root, track)
 		_build_kerbs(root, track)
 		_build_barriers(root, track, ground_y)
+		_build_pit_lane(root, track, ground_y)
 		_build_start_finish(root, track)
 	return root
 
@@ -262,10 +263,13 @@ static func _build_barriers(root: Node3D, track: TrackData, ground_y: float) -> 
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var spine := _spine(track)
 	var n := spine.size()
+	var pit := PitLane.from_track(track)
 	for i in range(n):
 		var a: Dictionary = spine[i]
 		var b: Dictionary = spine[(i + 1) % n]
 		for side_sign: float in [-1.0, 1.0]:
+			if _barrier_in_pit_gap(a, b, side_sign, pit):
+				continue
 			var s0: Vector3 = a["s"]
 			var s1: Vector3 = b["s"]
 			var w0: float = a["w"] + BARRIER_OFFSET
@@ -311,6 +315,225 @@ static func _build_start_finish(root: Node3D, track: TrackData) -> void:
 		_add_quad(st, a, b, c, d, color, Vector3.UP, Vector3.UP)
 	var mesh := st.commit()
 	root.add_child(_mesh_instance(mesh, Color.WHITE, 0.85, true))
+
+
+
+# ---------------------------------------------------------------- pit lane
+
+
+## Procedural pit complex for tracks without an authored diorama (Bayside
+## GP): asphalt ribbon under the PitLane path with box slots and dashed edge
+## lines, plus a pit wall and garage row along the boxed stretch. The same
+## PitLane model drives the race logic, so visuals always match the path.
+## Barrier gaps under the entry/exit ramps are cut in _build_barriers.
+static func _build_pit_lane(root: Node3D, track: TrackData, _ground_y: float) -> void:
+	if track.pit_lane.is_empty():
+		return
+	var lane := PitLane.from_track(track)
+	if not lane.valid:
+		return
+	var half := lane.width_m * 0.5
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var m := lane.points.size()
+	for i in range(m - 1):
+		var p0 := lane.points[i]
+		var p1 := lane.points[i + 1]
+		var seg := p1 - p0
+		if seg.length() < 0.01:
+			continue
+		var dir := seg.normalized()
+		var side := dir.cross(Vector3.UP).normalized()
+		var drop := Vector3.UP * 0.02
+		_add_quad(
+			st,
+			p0 - side * half - drop,
+			p0 + side * half - drop,
+			p1 + side * half - drop,
+			p1 - side * half - drop,
+			Color.WHITE,
+			Vector3.UP,
+			Vector3.UP
+		)
+	root.add_child(_mesh_instance(st.commit(), COLOR_ASPHALT, 0.95))
+	root.add_child(_pit_ribbon_collision(lane, half))
+
+	var mark := SurfaceTool.new()
+	mark.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var white := Color(0.92, 0.92, 0.92)
+	for i in range(m - 1):
+		var q0 := lane.points[i]
+		var q1 := lane.points[i + 1]
+		var qseg := q1 - q0
+		if qseg.length() < 0.01:
+			continue
+		var qdir := qseg.normalized()
+		var qside := qdir.cross(Vector3.UP).normalized()
+		if int(lane.distances[i] / 6.0) % 2 == 0:
+			for edge_sign: float in [-1.0, 1.0]:
+				var e0 := q0 + qside * edge_sign * (half - 0.45)
+				var e1 := q1 + qside * edge_sign * (half - 0.45)
+				_add_quad(
+					mark,
+					e0 - qside * 0.18,
+					e0 + qside * 0.18,
+					e1 + qside * 0.18,
+					e1 - qside * 0.18,
+					white,
+					Vector3.UP,
+					Vector3.UP
+				)
+	var boxes: int = maxi(track.grid_slots.size(), 8)
+	for k in range(boxes):
+		var hit := lane.sample(lane.box_m(k))
+		if hit.is_empty():
+			continue
+		var bpos: Vector3 = hit["pos"]
+		var bdir: Vector3 = hit["dir"]
+		var bside := bdir.cross(Vector3.UP).normalized()
+		var c0 := bpos - bside * (half - 0.3)
+		var c1 := bpos + bside * (half - 0.3)
+		var back := bpos - bdir * 0.18
+		var fwd := bpos + bdir * 0.18
+		_add_quad(
+			mark,
+			c0 + Vector3.UP * 0.01,
+			c1 + Vector3.UP * 0.01,
+			fwd + Vector3.UP * 0.01,
+			back + Vector3.UP * 0.01,
+			white,
+			Vector3.UP,
+			Vector3.UP
+		)
+	root.add_child(_mesh_instance(mark.commit(), Color.WHITE, 0.9, true))
+
+	var wall_s := lane.taper_m * 1.8
+	var wall_e := lane.total_length - lane.taper_m * 1.8
+	var wsc := wall_s
+	while wsc < wall_e:
+		var wsc1 := minf(wsc + 40.0, wall_e)
+		var wht := lane.sample((wsc + wsc1) * 0.5)
+		if not wht.is_empty():
+			var wpos: Vector3 = wht["pos"]
+			var wdir: Vector3 = wht["dir"]
+			var wside := wdir.cross(Vector3.UP).normalized() * -lane.side_sign
+			_add_wall_box(
+				root,
+				wpos + wside * (half + 2.2),
+				wdir,
+				Vector3(wsc1 - wsc, 1.1, 0.5),
+				0.55,
+				Color(0.72, 0.72, 0.7)
+			)
+			_add_wall_box(
+				root,
+				wpos + wside * (half + 2.2),
+				wdir,
+				Vector3(wsc1 - wsc, 0.06, 0.16),
+				1.15,
+				Color(0.76, 0.77, 0.79)
+			)
+		wsc = wsc1
+	var palette: Array[Color] = [
+		Color(0.85, 0.2, 0.16), Color(0.2, 0.42, 0.8), Color(0.92, 0.9, 0.86),
+		Color(0.2, 0.62, 0.32), Color(0.95, 0.75, 0.15), Color(0.85, 0.45, 0.1),
+	]
+	var ggs := wall_s + 6.0
+	var gi := 0
+	while ggs < wall_e - 14.0:
+		var ghit := lane.sample(ggs + 7.0)
+		if not ghit.is_empty():
+			var gpos: Vector3 = ghit["pos"]
+			var gdir: Vector3 = ghit["dir"]
+			var gside := gdir.cross(Vector3.UP).normalized() * lane.side_sign
+			_add_wall_box(
+				root,
+				gpos + gside * (half + 11.0),
+				gdir,
+				Vector3(13.0, 4.6, 9.0),
+				2.3,
+				palette[gi % palette.size()]
+			)
+			gi += 1
+		ggs += 14.0
+	print("pit visuals: ribbon %d pts, %d boxes, %d garages" % [m, boxes, gi])
+
+
+## Collision slabs under the pit ribbon (same recipe as the road: boxes
+## cannot have gaps, trimeshes can).
+static func _pit_ribbon_collision(lane: PitLane, half: float) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.set_meta("grip", 1.0)
+	body.set_meta("surface", "asphalt")
+	var m := lane.points.size()
+	for i in range(m - 1):
+		var c0 := lane.points[i]
+		var c1 := lane.points[i + 1]
+		var seg := c1 - c0
+		var length := seg.length()
+		if length < 0.5:
+			continue
+		var dir := seg / length
+		var slab := BoxShape3D.new()
+		slab.size = Vector3(half * 2.0, 0.4, length + 0.5)
+		var node := CollisionShape3D.new()
+		node.shape = slab
+		node.transform = Transform3D(
+			Basis(Vector3(dir.z, 0.0, -dir.x), Vector3.UP, dir),
+			(c0 + c1) * 0.5 - Vector3.UP * 0.22
+		)
+		body.add_child(node)
+	return body
+
+
+## Collision-backed box (pit wall segments, rail, garages). Centered at
+## `pos`, long axis along `dir`, bottom `lift - size.y * 0.5` under center.
+static func _add_wall_box(
+	root: Node3D, pos: Vector3, dir: Vector3, size: Vector3, lift: float, color: Color
+) -> void:
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.roughness = 0.85
+	mi.material_override = mat
+	mi.position = Vector3(pos.x, pos.y + lift, pos.z)
+	mi.rotation.y = atan2(-dir.z, dir.x)
+	root.add_child(mi)
+	var body := StaticBody3D.new()
+	body.set_meta("grip", 0.25)
+	body.set_meta("surface", "barrier")
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	shape.shape = box
+	body.add_child(shape)
+	body.position = mi.position
+	body.rotation.y = mi.rotation.y
+	root.add_child(body)
+
+
+## True when the barrier segment (wall line at road edge + runoff) is on the
+## pit side and within 8 m of the pit lane path: that wall quad is skipped so
+## cars can physically reach the lane. Preview v5 lesson: measure on the wall
+## line, never on the centerline, or the gap misses the crossing and the
+## wall blocks the pit entry/exit.
+static func _barrier_in_pit_gap(a: Dictionary, b: Dictionary, side_sign: float, lane: PitLane) -> bool:
+	if not lane.valid or side_sign != lane.side_sign:
+		return false
+	var s0: Vector3 = a["s"]
+	var s1: Vector3 = b["s"]
+	var w0: float = a["w"] + BARRIER_OFFSET
+	var w1: float = b["w"] + BARRIER_OFFSET
+	var c0v: Vector3 = a["c"]
+	var c1v: Vector3 = b["c"]
+	var mid := (c0v + s0 * side_sign * w0 + c1v + s1 * side_sign * w1) * 0.5
+	for p in lane.points:
+		if p.distance_squared_to(mid) < 64.0:
+			return true
+	return false
 
 
 # ------------------------------------------------------------------ helpers

@@ -10,10 +10,12 @@ extends Node
 const SAVE_PATH := "user://settings.cfg"
 
 ## Tracks selectable in the race setup screen (0.6.0). The diorama environment
-## is authored for endurance_run; APEX_TRACK can still point at a test track
-## for headless runs, but the player menu lists only the production map.
+## is authored for endurance_run; Bayside GP (0.15.0) builds itself from
+## JSON (road, kerbs, barriers with pit gaps, procedural pit complex).
+## APEX_TRACK can still point at a test track for headless runs.
 const TRACKS := [
 	{"id": "endurance_run", "name": "ENDURANCE RUN", "path": "res://tracks/endurance_run.json"},
+	{"id": "bayside_gp", "name": "BAYSIDE GP", "path": "res://tracks/bayside_gp.json"},
 ]
 const DEFAULT_TRACK := "endurance_run"
 
