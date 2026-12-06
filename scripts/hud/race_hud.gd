@@ -39,6 +39,8 @@ var _message_icon: TextureRect
 var _message_label: Label
 var _message_sub: Label
 var _message_tween: Tween
+var _flag_banner: PanelContainer
+var _flag_label: Label
 var _standings_box: VBoxContainer
 var _hud_column: VBoxContainer  # tower column: standings + pit panel (no overlap)
 var _standings_rows: Dictionary = {}  # car_index -> {pos, gap} labels
@@ -235,6 +237,7 @@ func _init(
 	start_lights.offset_right = 220
 	start_lights.offset_top = 110
 	add_child(start_lights)
+	_build_flag_banner()
 	_build_results_screen()
 
 
@@ -347,6 +350,10 @@ func _update_standings() -> void:
 		var gap_label := row["gap"] as Label
 		if gap_label.text != text:
 			gap_label.text = text
+		var penalized := _session.total_penalty(i) > 0.0
+		gap_label.add_theme_color_override(
+			"font_color", F1Theme.YELLOW if penalized else F1Theme.TEXT_DIM
+		)
 
 
 ## Puts an existing row node into its rank slot and refreshes the pos
@@ -367,12 +374,19 @@ func _apply_standings_order(order: Array) -> void:
 ## Broadcast gap column (0.10.0): LEADER on P1, "L2" when laps down,
 ## otherwise the live interval to the car directly ahead.
 func _gap_text(car_index: int, rank: int) -> String:
+	var text := ""
 	if rank == 0:
-		return "LEADER"
-	var behind := _session.laps_behind(car_index)
-	if behind > 0:
-		return "L%d" % behind
-	return "+%.1f" % _session.interval_ahead_s(rank)
+		text = "LEADER"
+	else:
+		var behind := _session.laps_behind(car_index)
+		if behind > 0:
+			text = "L%d" % behind
+		else:
+			text = "+%.1f" % _session.interval_ahead_s(rank)
+	var penalty := _session.total_penalty(car_index)
+	if penalty > 0.0:
+		text += " +%ds" % int(round(penalty))
+	return text
 
 
 ## Tyre compound chip: broadcast-colored single letter (S red, I green,
@@ -609,6 +623,49 @@ func show_message(
 	_message_tween.tween_callback(func() -> void: _message_box.visible = false)
 
 
+## Yellow-flag banner (0.15.0): stays on screen while the track is cautioned,
+## under the start lights so it never covers the position tower on a phone.
+func _build_flag_banner() -> void:
+	_flag_banner = PanelContainer.new()
+	var style := F1Theme.panel_style(F1Theme.YELLOW, Color(1.0, 0.8, 0.2, 0.0))
+	style.set_corner_radius_all(3)
+	style.content_margin_left = 18.0
+	style.content_margin_right = 18.0
+	style.content_margin_top = 4.0
+	style.content_margin_bottom = 5.0
+	_flag_banner.add_theme_stylebox_override("panel", style)
+	_flag_banner.anchor_left = 0.5
+	_flag_banner.anchor_right = 0.5
+	_flag_banner.offset_left = -128.0
+	_flag_banner.offset_right = 128.0
+	_flag_banner.offset_top = 58.0
+	_flag_banner.offset_bottom = 94.0
+	_flag_banner.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_flag_banner.visible = false
+	add_child(_flag_banner)
+	_flag_label = _styled_label(20, "black", F1Theme.DARK)
+	_flag_label.text = "YELLOW FLAG"
+	_flag_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_flag_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_flag_banner.add_child(_flag_label)
+
+
+func set_yellow_flag(active: bool) -> void:
+	if _flag_banner != null:
+		_flag_banner.visible = active
+
+
+## Penalty flash (0.15.0): "+5s" with the reason on the sub-line.
+func show_penalty(seconds: float, reason: String) -> void:
+	show_message(
+		"PENALTY +%ds" % int(round(seconds)),
+		"flag",
+		reason,
+		Color(1.0, 0.42, 0.3),
+		Color(1.0, 0.35, 0.2)
+	)
+
+
 ## Track-limits feedback (0.6.0): "TRACK LIMITS 1/3" flashes, third cut
 ## announces the deleted lap (red flag icon + LAP DELETED, 0.9.0 wording).
 func show_track_limits(count: int, invalidated: bool = false) -> void:
@@ -637,6 +694,7 @@ func show_results(
 ) -> void:
 	if _results_root.visible:
 		return
+	set_yellow_flag(false)
 	var rows: VBoxContainer = _results_root.get_meta("rows")
 	for child in rows.get_children():
 		child.queue_free()

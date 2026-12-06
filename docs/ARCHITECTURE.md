@@ -33,6 +33,7 @@ RacingLine ──→ SpeedProfile ──→ AiDriver (×7) ──→ car.externa
 QualifyingSession (один быстрый круг) ──→ порядок решётки ──→ RaceSession
 PitLane (pit_lane из JSON) ──→ RacePit (обязательный стоп, стратегия AI,
                                авто-бокс игрока) ──→ AiDriver pit mode
+RaceFlags (жёлтый hazard) + RaceControl (синий флаг, штрафы, FINAL LAP)
 RaceRecords (career/championship) ──→ экран результатов
 ```
 

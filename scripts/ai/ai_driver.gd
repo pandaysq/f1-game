@@ -59,6 +59,9 @@ var pit_requested := false
 var pit_done := false
 var pit_state := ""  # "" racing, "lane", "stopped", "out"
 var pit_compound := "medium"
+## Race-director pace multiplier (0.15.0): yellow-flag cautions and blue-flag
+## lifting scale the profile target without touching the driver's own pace.
+var pace_scale := 1.0
 var _pit_along := 0.0
 var _pit_hint := -1
 var _pit_stop_left := 0.0
@@ -168,7 +171,7 @@ func _physics_process(delta: float) -> void:
 				# the profile already IS the achievable speed at this point (its own
 				# backward pass is monotone); re-deriving a windowed limit here jumps
 				# non-monotonically and caused late braking into the hairpin
-				var target := profile.at(_index) * _pace
+				var target := profile.at(_index) * _pace * pace_scale
 				# Pit approach (0.14.0): brake on a constant-deceleration ramp so
 				# the car reaches the limiter exactly at the entry line.
 				if pit_requested and pit_lane != null and pit_lane.valid:

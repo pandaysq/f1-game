@@ -46,6 +46,7 @@ var pause_menu: PauseMenu
 var race_audio: RaceAudio
 var nitro_fx: NitroFx
 var track_limits := TrackLimits.new()
+var race_control: RaceControl
 var ghost_car: GhostCar
 var ghost_recorder := GhostRecorder.new()
 var rain_fx: RainFx
@@ -292,6 +293,7 @@ func _setup_race() -> void:
 	race_hud = RaceHud.new(cars[0], session, 0, weather_kind)
 	add_child(race_hud)
 	race_hud.attach_minimap(track, cars)
+	race_control = RaceControl.new(track, session, cars, race_hud)
 	race_pit = RacePit.new()
 	race_pit.setup(track, session, cars, drivers, race_hud, weather_kind)
 	race_hud.visible = not qualify_enabled
@@ -449,6 +451,7 @@ func _update_race(delta: float) -> void:
 		race_hud.start_lights.show_lights(lights)
 		if _countdown_left <= 0.0:
 			session.start_race()
+			race_control.start()
 			for driver in drivers:
 				driver.frozen = false
 			cars[0].external_input = null
@@ -473,6 +476,7 @@ func _update_race(delta: float) -> void:
 		state["forward"] = -cars[i].global_transform.basis.z
 		state["speed"] = cars[i].linear_velocity.length()
 	session.update(_race_states, delta)
+	race_control.update(_race_states, delta)
 	_update_ai_context()
 
 	for i in range(cars.size()):
@@ -561,13 +565,15 @@ func _on_cut_committed(count: int) -> void:
 
 
 func _on_lap_invalidated(count: int) -> void:
+	if race_control != null and race_control.on_track_limits_invalidated():
+		return
 	if race_hud != null:
 		race_hud.show_track_limits(count, true)
 	if hud != null:
 		hud.show_invalid_lap()
 
 
-func _on_player_contact(_body: Node) -> void:
+func _on_player_contact(body: Node) -> void:
 	if cars.is_empty():
 		return
 	var speed := cars[0].linear_velocity.length()
@@ -577,6 +583,8 @@ func _on_player_contact(_body: Node) -> void:
 	if camera_rig != null:
 		camera_rig.add_shake_impulse(strength)
 	Vibration.crash(strength)
+	if race_control != null:
+		race_control.on_contact(body)
 
 
 ## Visual QA: fabricate a classified race through the real results path so
@@ -612,12 +620,14 @@ func _fake_race_result() -> void:
 func _update_ai_context() -> void:
 	if session == null or track == null or ai_line == null:
 		return
+	var caution := race_control != null and race_control.caution() and not _race_over
 	for j in range(drivers.size()):
 		var i := j + 1
 		if i >= cars.size():
 			break
 		var driver := drivers[j]
-		driver.overtake_available = session.overtake_available(i) and not _race_over
+		driver.pace_scale = 0.6 if caution else (0.9 if session.blue_flag_for(i) else 1.0)
+		driver.overtake_available = session.overtake_available(i) and not _race_over and not caution
 		driver.traffic_brake = 0.0
 		var desired := driver.base_offset_m
 		var ahead := session.ahead_of(i)

@@ -19,6 +19,8 @@ static func run(check: Callable, root: Node) -> void:
 	_test_audio_settings(check, settings)
 	_test_menu_music(check)
 	_test_track_limits(check)
+	_test_race_flags(check)
+	_test_race_penalties(check)
 	_test_ghost_pipeline(check, root)
 	_test_career_store(check)
 	_test_hud_widgets(check, root)
@@ -73,6 +75,78 @@ static func _test_audio_settings(check: Callable, settings: Node) -> void:
 	)
 	settings.volumes["sfx"] = sfx_saved
 	settings.save_settings()
+
+
+# ------------------------------------------------------------ race flags
+
+
+static func _test_race_flags(check: Callable) -> void:
+	var flags := RaceFlags.new()
+	var seen: Array[String] = []
+	flags.changed.connect(func(flag: String) -> void: seen.append(flag))
+	flags.start()
+	var stopped: Array = [{"speed": 0.0, "finished": false, "on_track": true}]
+	for i in range(7):
+		flags.update(stopped, 0.5)
+	check.call(not flags.yellow, "yellow flag waits out the start grace")
+	flags.update(stopped, 1.0)
+	flags.update(stopped, 0.6)
+	check.call(flags.yellow, "stopped car on track throws a yellow")
+	var moving: Array = [{"speed": 30.0, "finished": false, "on_track": true}]
+	flags.update(moving, 5.1)
+	check.call(not flags.yellow, "green returns once the track is clear")
+	check.call(seen == ["yellow", "green"], "flag changes are announced in order")
+	var off_flags := RaceFlags.new()
+	off_flags.start()
+	var parked: Array = [{"speed": 0.0, "finished": false, "on_track": false}]
+	for i in range(12):
+		off_flags.update(parked, 0.5)
+	check.call(not off_flags.yellow, "a car parked off track does not caution the race")
+
+
+# --------------------------------------------------------- race penalties
+
+
+static func _test_race_penalties(check: Callable) -> void:
+	var track := TrackData.load_from("res://tests/fixtures/alpha_loop.json")
+	var config := {"laps": 1, "pit_stops": false}
+	var session := RaceSession.new(track, config, 2)
+	session.start_race()
+	session.add_penalty(0, 5.0, "TRACK LIMITS")
+	session.add_penalty(0, 5.0, "CONTACT")
+	session.add_penalty(0, 5.0, "CONTACT")
+	check.call(is_equal_approx(session.penalty_seconds[0], 15.0), "penalties accumulate")
+	check.call(session.penalty_reasons[0] == "TRACK LIMITS + CONTACT", "penalty reasons merge once")
+	# classification applies the penalty to the finish time
+	session.laps_completed[0] = 1
+	session.laps_completed[1] = 1
+	session.finished[0] = true
+	session.finished[1] = true
+	session.finish_time[0] = 100.0
+	session.finish_time[1] = 108.0
+	var states: Array = []
+	for i in range(2):
+		states.append({"pos": track.points[0], "forward": track.direction_at(0), "speed": 0.0})
+	session.update(states, 0.01)
+	check.call(not session.classification.is_empty(), "penalty race is classified")
+	if session.classification.size() == 2:
+		check.call(
+			int(session.classification[0]["car_index"]) == 1, "penalty drops the player to P2"
+		)
+		check.call(
+			str(session.classification[1]["note"]) == "+15s TRACK LIMITS + CONTACT",
+			"results note lists the penalty"
+		)
+	# blue flag: a car a lap ahead is physically right behind the player
+	var blue := RaceSession.new(track, config, 2)
+	blue.start_race()
+	blue.laps_completed[0] = 1
+	blue.laps_completed[1] = 2
+	blue.progress[0] = 0.50
+	blue.progress[1] = 0.499
+	check.call(blue.blue_flag_for(0), "blue flag when the leader is right behind a lapped car")
+	blue.progress[1] = 0.10
+	check.call(not blue.blue_flag_for(0), "no blue flag when the leader is far behind")
 
 
 # ------------------------------------------------------------ menu music

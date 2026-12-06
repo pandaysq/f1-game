@@ -1,3 +1,4 @@
+# gdlint: disable=max-public-methods
 class_name RaceSession
 extends RefCounted
 ## Offline race session (Phase 2): grid start, per-car lap counting and
@@ -7,6 +8,7 @@ extends RefCounted
 
 signal lap_completed(car_index: int, lap_time: float)
 signal race_finished(classification: Array)
+signal penalty_added(car_index: int, seconds: float, reason: String)
 
 var track: TrackData
 var config: Dictionary = {}
@@ -29,6 +31,10 @@ var classification: Array = []
 # stop penalty (+20 s added to the finish time when a car never pits).
 var pit_stops := false
 var pit_count: Array[int] = []
+## Time penalties (0.15.0): seconds added to the finish time (track limits,
+## collisions). Reasons are merged for the results note, e.g. "TRACK LIMITS".
+var penalty_seconds: Array[float] = []
+var penalty_reasons: Array[String] = []
 var _max_progress_since_line: Array[float] = []
 var _last_positions: Array = []
 var _wake_df: Array[float] = []
@@ -82,6 +88,10 @@ func _init(p_track: TrackData, p_config: Dictionary, p_car_count: int) -> void:
 	finish_time.fill(-1.0)
 	pit_count.resize(car_count)
 	pit_count.fill(0)
+	penalty_seconds.resize(car_count)
+	penalty_seconds.fill(0.0)
+	penalty_reasons.resize(car_count)
+	penalty_reasons.fill("")
 	_max_progress_since_line.resize(car_count)
 	_max_progress_since_line.fill(0.0)
 	_wake_df.resize(car_count)
@@ -158,6 +168,24 @@ func register_pit_stop(i: int) -> void:
 	if i < 0 or i >= pit_count.size():
 		return
 	pit_count[i] += 1
+
+
+## Adds a time penalty to car i (0.15.0). The reason is stored for the
+## results note; adding the same reason twice keeps it once.
+func add_penalty(i: int, seconds: float, reason: String) -> void:
+	if i < 0 or i >= penalty_seconds.size() or seconds <= 0.0:
+		return
+	penalty_seconds[i] += seconds
+	if not penalty_reasons[i].contains(reason):
+		var prefix := "" if penalty_reasons[i].is_empty() else " + "
+		penalty_reasons[i] += prefix + reason
+	penalty_added.emit(i, seconds, reason)
+
+
+func total_penalty(i: int) -> float:
+	if i < 0 or i >= penalty_seconds.size():
+		return 0.0
+	return penalty_seconds[i]
 
 
 ## Per-tick update. car_states: Array of {pos: Vector3, forward: Vector3,
@@ -344,6 +372,23 @@ func ahead_of(i: int) -> int:
 	return _cars_ahead[i]
 
 
+## Blue flag (0.15.0): true when car i is about to be lapped — a car more
+## than half a lap ahead in race distance is physically right behind it.
+func blue_flag_for(i: int) -> bool:
+	if not started or i < 0 or i >= car_count or finished[i]:
+		return false
+	var me := _race_distance(i)
+	var threshold := me + track.lap_length() * 0.75
+	for j in range(car_count):
+		if j == i or finished[j]:
+			continue
+		if _race_distance(j) < threshold:
+			continue
+		if _distance_ahead(i, j) < 35.0:
+			return true
+	return false
+
+
 ## Physical gap along the track to the car ahead [m]; INF when clear.
 func gap_to_ahead_m(i: int) -> float:
 	var ahead := ahead_of(i)
@@ -438,7 +483,8 @@ func position_of(car_index: int) -> int:
 func _classify() -> void:
 	var entries: Array = []
 	for i in range(car_count):
-		var penalty := 20.0 if needs_pit(i) else 0.0
+		var pit_penalty := 20.0 if needs_pit(i) else 0.0
+		var penalty := pit_penalty + penalty_seconds[i]
 		(
 			entries
 			. append(
@@ -449,7 +495,7 @@ func _classify() -> void:
 					"finish_time": finish_time[i],
 					"penalty": penalty,
 					"adjusted_time": finish_time[i] + penalty,
-					"note": "+20s NO PIT STOP" if penalty > 0.0 else "",
+					"note": _penalty_note(i, pit_penalty),
 				}
 			)
 		)
@@ -462,6 +508,20 @@ func _classify() -> void:
 		var entry: Dictionary = entries[rank]
 		entry["position"] = rank + 1
 		classification.append(entry)
+
+
+## Results note: a single penalty names its reason, several are summed so the
+## row still fits a phone screen.
+func _penalty_note(i: int, pit_penalty: float) -> String:
+	var extra := penalty_seconds[i]
+	if extra <= 0.0:
+		return "+20s NO PIT STOP" if pit_penalty > 0.0 else ""
+	var parts := 1 if pit_penalty > 0.0 else 0
+	if not penalty_reasons[i].is_empty():
+		parts += 1
+	if parts > 1:
+		return "+%ds PENALTIES" % int(round(pit_penalty + extra))
+	return "+%ds %s" % [int(round(extra)), penalty_reasons[i]]
 
 
 func _vehicle_data() -> Dictionary:
