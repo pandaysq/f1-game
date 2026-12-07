@@ -2,10 +2,10 @@ extends Control
 ## Main menu (0.4.0, extended 0.8.0): F1-broadcast look — animated flowing
 ## backdrop, skewed red-accent buttons, settings screen, pre-race setup
 ## (track / laps / AI difficulty), local stats panel, the offline
-## championship screen and a disabled stub for future modes (online
-## multiplayer, garage). The menu is the entry scene; it switches into
-## scenes/main.tscn with Settings.launch_mode. A looping menu soundtrack
-## rides the Music bus (MenuMusic).
+## championship screen, the LAN lobby (0.16.0) and a disabled garage stub.
+## The menu is the entry scene; it switches into scenes/main.tscn with
+## Settings.launch_mode. A looping menu soundtrack rides the Music bus
+## (MenuMusic).
 ##
 ## Dev hook: APEX_SHOT_DIR=<dir> saves a menu screenshot and quits (visual
 ## QA); APEX_SHOT_VIEW=settings|setup|stats|championship opens the respective
@@ -20,6 +20,7 @@ var _race_setup: RaceSetupPanel
 var _tt_setup: RaceSetupPanel
 var _career_panel: CareerPanel
 var _champ_panel: ChampionshipPanel
+var _lan_panel: LanPanel
 
 
 func _ready() -> void:
@@ -42,6 +43,9 @@ func _ready() -> void:
 	_champ_panel.setup_catalog(Settings.TRACKS, Settings.LAP_CHOICES, Settings.AI_LEVELS)
 	_champ_panel.setup_tyres(str(Settings.race.get("tyre", "slick")))
 	add_child(_champ_panel)
+	_lan_panel = LanPanel.new()
+	add_child(_lan_panel)
+	NetSession.race_started.connect(_on_net_race_started)
 	# QA hooks: capture a specific panel instead of the plain menu
 	var view := OS.get_environment("APEX_SHOT_VIEW")
 	if view == "settings":
@@ -53,6 +57,8 @@ func _ready() -> void:
 	elif view == "championship":
 		_champ_panel.rebuild()
 		_champ_panel.visible = true
+	elif view == "lan":
+		_lan_panel.open()
 	if not OS.get_environment("APEX_SHOT_DIR").is_empty():
 		_shot_dir = OS.get_environment("APEX_SHOT_DIR")
 
@@ -85,6 +91,7 @@ func _any_panel_visible() -> bool:
 		or _tt_setup.visible
 		or _career_panel.visible
 		or _champ_panel.visible
+		or _lan_panel.visible
 	)
 
 
@@ -147,6 +154,10 @@ func _add_buttons() -> void:
 	tt.pressed.connect(func() -> void: _tt_setup.visible = true)
 	box.add_child(tt)
 
+	var lan := F1Theme.button("MULTIPLAYER", 28, Vector2(380, 52))
+	lan.pressed.connect(func() -> void: _lan_panel.open())
+	box.add_child(lan)
+
 	var settings := F1Theme.button("SETTINGS", 28, Vector2(380, 52))
 	settings.pressed.connect(func() -> void: _settings_panel.visible = true)
 	box.add_child(settings)
@@ -162,17 +173,20 @@ func _add_buttons() -> void:
 			_champ_panel.visible = true
 	)
 	box.add_child(champ)
-
-	# future modes (phase 3+): visible stubs with icons + SOON tags
-	box.add_child(F1Theme.stub_button("MULTIPLAYER", "world"))
 	box.add_child(F1Theme.stub_button("GARAGE", "gears"))
 
 	play.grab_focus()
 
 
+func _on_net_race_started(_config: Dictionary) -> void:
+	if NetSession.in_race():
+		Settings.launch_mode = "race"
+		get_tree().change_scene_to_file(MAIN_SCENE)
+
+
 func _add_footer() -> void:
 	var version := Label.new()
-	version.text = "APEX GP  v0.15.0"
+	version.text = "APEX GP  v0.16.0"
 	version.add_theme_font_override("font", F1Theme.font("bold"))
 	version.add_theme_font_size_override("font_size", 16)
 	version.add_theme_color_override("font_color", F1Theme.TEXT_DIM)

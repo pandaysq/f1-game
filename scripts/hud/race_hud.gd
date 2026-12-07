@@ -63,6 +63,9 @@ var _compound_chip_style: StyleBoxFlat
 var _compound_chip_letter: Label
 var _compound_chip_node: PanelContainer
 var _compound_state := ""
+var _driver_tags: Dictionary = {}
+var _driver_names: Dictionary = {}
+var _driver_colors: Dictionary = {}
 
 
 func _init(
@@ -90,7 +93,7 @@ func _init(
 	_pos_label = _styled_label(38, "black", Color.WHITE)
 	pos_row.add_child(_pos_label)
 	var chip := PanelContainer.new()
-	var chip_style := F1Theme.panel_style(Color(1, 1, 1, 0.06), DriverRoster.tower_color(car_index))
+	var chip_style := F1Theme.panel_style(Color(1, 1, 1, 0.06), _roster_color(car_index))
 	chip_style.content_margin_left = 10.0
 	chip_style.content_margin_right = 12.0
 	chip_style.content_margin_top = 2.0
@@ -99,7 +102,7 @@ func _init(
 	chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	pos_row.add_child(chip)
 	var tag_label := _styled_label(18, "bold", Color.WHITE)
-	tag_label.text = DriverRoster.tag(car_index)
+	tag_label.text = _roster_tag(car_index)
 	chip.add_child(tag_label)
 	_lap_label = _styled_label(20, "semibold", F1Theme.TEXT_DIM)
 	tower_box.add_child(_lap_label)
@@ -542,6 +545,27 @@ func _update_pit_panel() -> void:
 
 ## Builds the standings slabs once per car index (audit A3: reused and
 ## re-ordered on position changes, never freed/recreated mid-race).
+## LAN override for the remote driver's name/tag/color (0.16.0).
+func set_driver_identity(index: int, tag: String, name: String, color: Color) -> void:
+	_driver_tags[index] = tag
+	_driver_names[index] = name
+	_driver_colors[index] = color
+
+
+func _roster_tag(index: int) -> String:
+	return str(_driver_tags.get(index, DriverRoster.tag(index)))
+
+
+func _roster_name(index: int, names: Array) -> String:
+	if _driver_names.has(index):
+		return str(_driver_names[index])
+	return DriverRoster.display_name(index, names)
+
+
+func _roster_color(index: int) -> Color:
+	return _driver_colors.get(index, DriverRoster.tower_color(index)) as Color
+
+
 func _ensure_standings_rows() -> void:
 	if not _standings_rows.is_empty():
 		return
@@ -563,12 +587,12 @@ func _ensure_standings_rows() -> void:
 		var pos_label := _styled_label(13, "bold", F1Theme.TEXT_DIM)
 		line.add_child(pos_label)
 		var bar := ColorRect.new()
-		bar.color = DriverRoster.tower_color(i)
+		bar.color = _roster_color(i)
 		bar.custom_minimum_size = Vector2(4, 14)
 		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		line.add_child(bar)
 		var tag_label := _styled_label(14, "bold", Color.WHITE)
-		tag_label.text = DriverRoster.tag(i)
+		tag_label.text = _roster_tag(i)
 		line.add_child(tag_label)
 		var spacer := Control.new()
 		spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -718,11 +742,11 @@ func show_results(
 		row.add_child(line)
 		line.add_child(_cell("P%d" % entry["position"], 22, "black"))
 		var bar := ColorRect.new()
-		bar.color = DriverRoster.tower_color(entry["car_index"])
+		bar.color = _roster_color(int(entry["car_index"]))
 		bar.custom_minimum_size = Vector2(4, 18)
 		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		line.add_child(bar)
-		line.add_child(_cell(DriverRoster.display_name(entry["car_index"], names), 20, "semibold"))
+		line.add_child(_cell(_roster_name(int(entry["car_index"]), names), 20, "semibold"))
 		var spacer := Control.new()
 		spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		line.add_child(spacer)

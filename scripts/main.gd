@@ -1,3 +1,4 @@
+# gdlint: disable=max-file-lines
 extends Node3D
 ## Main scene: loads the selected track (race setup 0.6.0), spawns the player
 ## car + 7 AI cars, runs the offline race session (grid start, countdown,
@@ -105,6 +106,10 @@ func _ready() -> void:
 		_mode = "tt"
 	elif mode == "championship":
 		_mode = "championship"
+	# A LAN race is always a plain race: the saved launch mode may still say
+	# "championship", but its points/results must not absorb a LAN match.
+	if NetSession.in_race():
+		_mode = "race"
 	var text := FileAccess.get_file_as_string(Settings.track_path(track_id))
 	track = TrackData.parse(text, Settings.track_path(track_id))
 	if track == null:
@@ -155,9 +160,12 @@ func _ready() -> void:
 
 ## Track id: APEX_TRACK env wins (headless/tests), else the race setup choice.
 func _pick_track() -> void:
-	track_id = OS.get_environment("APEX_TRACK")
-	if track_id.is_empty():
-		track_id = str(Settings.race.get("track", Settings.DEFAULT_TRACK))
+	if NetSession.in_race():
+		track_id = str(NetSession.race_config.get("track", Settings.DEFAULT_TRACK))
+	else:
+		track_id = OS.get_environment("APEX_TRACK")
+		if track_id.is_empty():
+			track_id = str(Settings.race.get("track", Settings.DEFAULT_TRACK))
 	if Settings.track_path(track_id).is_empty():
 		push_warning("main: unknown track '%s', falling back" % track_id)
 		track_id = Settings.DEFAULT_TRACK
@@ -213,14 +221,18 @@ func _is_road_mesh(mesh_name: String) -> bool:
 
 
 func _setup_race() -> void:
+	var lan := NetSession.in_race()
+	if lan:
+		NetSession.clear_race()
+	var race_cfg: Dictionary = NetSession.race_config if lan else Settings.race
 	var config_text := FileAccess.get_file_as_string(RACE_CONFIG_PATH)
 	var config: Dictionary = JSON.parse_string(config_text) as Dictionary
 	if config.is_empty():
 		push_error("main: cannot parse race config")
 		return
 		# race setup overrides (0.6.0): laps + AI difficulty from Settings.race
-	config["laps"] = clampi(int(Settings.race.get("laps", 5)), 1, 99)
-	config["pit_stops"] = bool(Settings.race.get("pit_stops", true))
+	config["laps"] = clampi(int(race_cfg.get("laps", 5)), 1, 99)
+	config["pit_stops"] = bool(race_cfg.get("pit_stops", true))
 	weather_kind = _resolve_weather_kind()
 	var wetness := WeatherState.wetness(weather_kind)
 	print("[race] weather=%s wetness=%.2f" % [weather_kind, wetness])
@@ -229,20 +241,24 @@ func _setup_race() -> void:
 	var grid := session.grid_transforms()
 	# Race weekend: one flying qualifying lap before the grid countdown.
 	# APEX_QUALIFY=0/1 overrides the saved setting for headless QA.
-	var qualify_enabled := bool(Settings.race.get("qualifying", true))
+	var qualify_enabled := bool(race_cfg.get("qualifying", true))
 	var qualify_env := OS.get_environment("APEX_QUALIFY")
-	if qualify_env == "0" or qualify_env == "off":
+	if lan:
+		qualify_enabled = false
+	elif qualify_env == "0" or qualify_env == "off":
 		qualify_enabled = false
 	elif qualify_env == "1" or qualify_env == "on":
 		qualify_enabled = true
 
 	var ai_cfg: Dictionary = config.get("ai", {})
 	var levels: Dictionary = ai_cfg.get("levels", {})
-	var default_level := str(Settings.race.get("difficulty", "pro"))
+	var default_level := str(race_cfg.get("difficulty", "pro"))
 	if not levels.has(default_level):
 		default_level = str(ai_cfg.get("default_level", "pro"))
 	var base_seed: int = ai_cfg.get("seed", 1234)
 	var ai_count: int = ai_cfg.get("count", grid_size - 1)
+	if lan:
+		ai_count = clampi(int(race_cfg.get("ai_count", 6)), 0, 6)
 	ai_line = RacingLine.build(track, 2.0, 0.9, 9)
 	var vehicle: Dictionary = JSON.parse_string(
 		FileAccess.get_file_as_string("res://assets/data/vehicle.json")
@@ -252,13 +268,21 @@ func _setup_race() -> void:
 		var car: Car
 		if i == 0:
 			car = VehicleFactory.build(AI_COLORS[0], "PlayerCar")
+		elif lan and i == 7:
+			car = VehicleFactory.build(AI_COLORS[7], "RemoteCar")
 		else:
 			car = VehicleFactory.build(AI_COLORS[i % AI_COLORS.size()], "AiCar%d" % i)
 		add_child(car)
-		car.global_transform = grid[i]
+		var slot := i
+		if lan:
+			slot = (NetSession.my_slot if i == 0 else (i + 1 if i < 7 else 1 - NetSession.my_slot))
+		car.global_transform = grid[slot]
 		car.track_wetness = wetness
 		cars.append(car)
-		if i > 0 and i <= ai_count:
+		var ghost := lan and (i == 7 or (i >= 1 and i <= 6 and not NetSession.is_host_game()))
+		if ghost:
+			NetSession.prepare_ghost(car)
+		if i > 0 and i <= ai_count and (not lan or NetSession.is_host_game()):
 			var level: Dictionary = levels.get(default_level, {})
 			var tires: Dictionary = vehicle.get("tires", {})
 			var ai_compound := TyreCompound.best_for_wetness(wetness, tires)
@@ -273,11 +297,14 @@ func _setup_race() -> void:
 			driver.frozen = true
 			drivers.append(driver)
 			driver.reset_requested.connect(_on_ai_reset.bind(driver))
+	if lan:
+		for i in range(cars.size()):
+			NetSession.register_car(i, cars[i])
 	# Driver-assist toggles from the settings screen were stored but never
 	# applied (0.10.4 bug); wire them to the player car now. AI keeps its own
 	# assist stack from AiDriver.setup.
 	cars[0].assists_on = Settings.assists.duplicate()
-	cars[0].compound = TyreCompound.sanitize(str(Settings.race.get("tyre", "slick")))
+	cars[0].compound = TyreCompound.sanitize(str(race_cfg.get("tyre", "slick")))
 	for j in range(cars.size()):
 		var st: Dictionary = {
 			"pos": cars[j].global_transform.origin,
@@ -293,6 +320,11 @@ func _setup_race() -> void:
 	race_hud = RaceHud.new(cars[0], session, 0, weather_kind)
 	add_child(race_hud)
 	race_hud.attach_minimap(track, cars)
+	if lan:
+		var rival_tag := "P1" if NetSession.my_slot == 1 else "P2"
+		var rival_name := "PLAYER 1" if NetSession.my_slot == 1 else "PLAYER 2"
+		race_hud.set_driver_identity(7, rival_tag, rival_name, Color(0.35, 0.6, 1.0))
+		NetSession.opponent_left.connect(_on_net_opponent_left)
 	race_control = RaceControl.new(track, session, cars, race_hud)
 	race_pit = RacePit.new()
 	race_pit.setup(track, session, cars, drivers, race_hud, weather_kind)
@@ -474,7 +506,7 @@ func _update_race(delta: float) -> void:
 		var state: Dictionary = _race_states[i]
 		state["pos"] = cars[i].global_transform.origin
 		state["forward"] = -cars[i].global_transform.basis.z
-		state["speed"] = cars[i].linear_velocity.length()
+		state["speed"] = NetSession.speed_for(i, cars[i].linear_velocity.length())
 	session.update(_race_states, delta)
 	race_control.update(_race_states, delta)
 	_update_ai_context()
@@ -491,7 +523,8 @@ func _update_race(delta: float) -> void:
 		Sfx.finish()
 		var champ := RaceRecords.record_championship(session) if _mode == "championship" else {}
 		race_hud.show_results(session.classification, RaceRecords.championship_names(_mode), champ)
-		RaceRecords.record_career(track_id, session)
+		if not NetSession.in_race():
+			RaceRecords.record_career(track_id, session)
 		print("[race] classified, career recorded")
 
 
@@ -651,7 +684,7 @@ func _update_ai_context() -> void:
 			var my_pos := cars[i].global_transform.origin
 			var lateral := (ahead_pos - my_pos).dot(side)
 			var speed := cars[i].linear_velocity.length()
-			var ahead_speed := cars[ahead].linear_velocity.length()
+			var ahead_speed := NetSession.speed_for(ahead, cars[ahead].linear_velocity.length())
 			# Aggressive drivers commit from further back; rookies wait until
 			# they are almost in the gearbox before pulling out.
 			var trigger := lerpf(10.0, 28.0, driver.aggression)
@@ -765,7 +798,7 @@ func _print_trace() -> void:
 					% [
 						i,
 						"P" if i == 0 else "AI",
-						car.linear_velocity.length() * 3.6,
+						NetSession.speed_for(i, car.linear_velocity.length()) * 3.6,
 						car.powertrain.gear if car.powertrain != null else -1,
 						(
 							float(car.last_input.get("throttle", 0.0))
@@ -796,6 +829,10 @@ func _print_trace() -> void:
 ## Weather kind for this race (0.10.0): APEX_WEATHER env wins (QA/tests),
 ## then the championship round calendar, then the setup screen choice.
 func _resolve_weather_kind() -> String:
+	if NetSession.in_race():
+		return WeatherState.sanitize(
+			str(NetSession.race_config.get("weather", WeatherState.DEFAULT_TYPE))
+		)
 	var env := OS.get_environment("APEX_WEATHER")
 	if WeatherState.is_valid(env):
 		return env
@@ -957,6 +994,24 @@ func _reset_car() -> void:
 		race_hud.show_message("CAR RESET")
 	elif hud != null:
 		hud.show_message("CAR RESET")
+
+
+## Leaving the race scene closes an active LAN session (0.16.0), so returning
+## to the menu never leaves a half-dead peer behind.
+func _exit_tree() -> void:
+	if NetSession.in_race():
+		NetSession.end_race()
+
+
+## LAN: the other human left, so a two-player race cannot continue.
+func _on_net_opponent_left() -> void:
+	if race_hud != null:
+		race_hud.show_message("OPPONENT LEFT", "flag", "RACE ABORTED", F1Theme.YELLOW)
+	await get_tree().create_timer(2.0).timeout
+	if not is_inside_tree():
+		return
+	NetSession.end_race()
+	get_tree().change_scene_to_file("res://scenes/menu.tscn")
 
 
 ## Mobile REV button: same path as the keyboard B action.

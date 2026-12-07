@@ -9,6 +9,7 @@ extends CanvasLayer
 var _root: Control
 var _quick_settings: VBoxContainer
 var _buttons_box: VBoxContainer
+var _restart_button: Button
 
 
 func _ready() -> void:
@@ -51,7 +52,12 @@ func _ready() -> void:
 
 	var restart := F1Theme.button("RESTART", 32)
 	restart.pressed.connect(_restart)
+	# LAN races belong to both peers: a local restart would desync the other
+	# driver, so the button is disabled for networked sessions (0.16.0).
+	restart.disabled = NetSession.is_active()
+	restart.tooltip_text = "DISABLED IN LAN" if restart.disabled else ""
 	_buttons_box.add_child(restart)
+	_restart_button = restart
 
 	var quick := F1Theme.button("QUICK SETTINGS", 32)
 	quick.pressed.connect(_toggle_quick)
@@ -133,6 +139,8 @@ func _toggle_quick() -> void:
 
 
 func _restart() -> void:
+	if _restart_button.disabled:
+		return
 	get_tree().paused = false
 	get_tree().reload_current_scene()
 

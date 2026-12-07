@@ -20,6 +20,7 @@ config/icon="res://icon.svg"
 
 Settings="*res://scripts/settings.gd"
 Sfx="*res://scripts/audio/sfx.gd"
+NetSession="*res://scripts/net/net_session.gd"
 
 [display]
 

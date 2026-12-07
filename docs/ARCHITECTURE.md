@@ -94,6 +94,8 @@ godot --headless --path . --script res://tracks/validate_tracks.gd
 
 - Фаза 2: `scripts/ai/` — гоночная линия, профили сложности.
 - Фаза 3: `scripts/net/` — транспорт, снапшоты, предсказание; headless-сервер.
+  Сейчас реализован LAN-lite: `NetCodec`/`NetPeer` + autoload `NetSession`
+  (лобби, ghost-машины по снапшотам 20 Гц); сервер и предсказание — дальше.
 - Фаза 5: `scripts/damage/`, пит-лейн в данных трассы.
 - Фаза 6: `scripts/weather/` — seeded-погода, влажность по сегментам.
 

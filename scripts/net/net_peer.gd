@@ -9,7 +9,7 @@ extends RefCounted
 ## channel 1 = reliable ordered (HELLO / WELCOME / PLAYER_LIST / START /
 ## FINISHED). See NetCodec header comment.
 
-signal packet_received(data: PackedByteArray, channel: int)
+signal packet_received(data: PackedByteArray, channel: int, from_id: int)
 signal remote_connected(id: int)
 signal remote_disconnected(id: int)
 signal connected_to_host
@@ -24,6 +24,7 @@ var is_host := false
 var last_error: int = OK
 
 var _was_connected := false
+var _failed := false
 
 
 func host_server(port: int, max_clients: int) -> Error:
@@ -56,6 +57,7 @@ func close() -> void:
 		peer = null
 	is_host = false
 	_was_connected = false
+	_failed = false
 
 
 func is_active() -> bool:
@@ -80,6 +82,11 @@ func poll() -> void:
 		elif status == MultiplayerPeer.CONNECTION_DISCONNECTED and _was_connected:
 			_was_connected = false
 			host_disconnected.emit()
+		elif (
+			status == MultiplayerPeer.CONNECTION_DISCONNECTED and not _was_connected and not _failed
+		):
+			_failed = true
+			connect_failed.emit()
 
 
 ## Server: broadcast to everyone (target 0). Client: send to the server.
@@ -109,12 +116,13 @@ func _send_to(target: int, data: PackedByteArray, reliable: bool) -> void:
 func drain_packets() -> void:
 	if peer == null:
 		return
-	while peer.get_available_packet_count() > 0:
+	while peer != null and peer.get_available_packet_count() > 0:
+		var channel := peer.get_packet_channel()
+		var from_id := peer.get_packet_peer()
 		var data := peer.get_packet()
-		packet_received.emit(data, peer.get_packet_channel())
+		packet_received.emit(data, channel, from_id)
 
 
 func _wire_signals() -> void:
 	peer.peer_connected.connect(func(id: int) -> void: remote_connected.emit(id))
 	peer.peer_disconnected.connect(func(id: int) -> void: remote_disconnected.emit(id))
-	peer.server_disconnected.connect(func() -> void: host_disconnected.emit())

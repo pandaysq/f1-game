@@ -26,6 +26,7 @@ static func run(check: Callable, root: Node) -> void:
 	_test_hud_widgets(check, root)
 	_test_input_feedback(check)
 	_test_physics_extras(check)
+	_test_lan_codec(check)
 	settings.free()
 
 
@@ -393,4 +394,72 @@ static func _test_physics_extras(check: Callable) -> void:
 	check.call(
 		data.get("tires", {}).has("rolling_resistance_coeff"),
 		"vehicle.json has rolling resistance config"
+	)
+
+
+# ------------------------------------------------------------ LAN codec
+
+
+static func _test_lan_codec(check: Callable) -> void:
+	check.call(NetCodec.PROTOCOL_VERSION >= 4, "LAN protocol is version 4")
+	var config := {
+		"seed": 424242,
+		"laps": 7,
+		"track": "endurance_run",
+		"difficulty": "legend",
+		"tyre": "soft",
+		"weather": "wet",
+		"qualifying": false,
+		"pit_stops": false,
+		"ai_count": 6,
+	}
+	var start := NetCodec.decode_start(NetCodec.encode_start(config))
+	check.call(int(start.seed) == 424242, "LAN start keeps the seed")
+	check.call(int(start.laps) == 7, "LAN start keeps the lap count")
+	check.call(str(start.track) == "endurance_run", "LAN start keeps the track")
+	check.call(str(start.difficulty) == "legend", "LAN start keeps the difficulty")
+	check.call(str(start.tyre) == "soft", "LAN start keeps the tyre")
+	check.call(str(start.weather) == "wet", "LAN start keeps the weather")
+	check.call(not bool(start.qualifying), "LAN start forces no qualifying")
+	check.call(not bool(start.pit_stops), "LAN start forces no pit stops")
+	check.call(int(start.ai_count) == 6, "LAN start keeps six AI cars")
+	check.call(
+		NetCodec.decode_denied(NetCodec.encode_denied("LOBBY FULL")) == "LOBBY FULL",
+		"LAN denial keeps the reason"
+	)
+	var cars: Array = [
+		{
+			"id": 0,
+			"pos": Vector3(1.5, 0.2, -3.0),
+			"euler": Vector3(0.0, PI * 0.5, 0.0),
+			"vel": Vector3(0.0, 0.0, 80.0),
+		},
+		{
+			"id": 7,
+			"pos": Vector3(-4.0, 1.0, 9.0),
+			"euler": Vector3(0.1, -0.2, 0.3),
+			"vel": Vector3(-12.5, 0.5, 10.0),
+		},
+	]
+	var snap := NetCodec.decode_race_state(NetCodec.encode_race_state(77, cars))
+	check.call(int(snap.tick) == 77, "LAN snapshot keeps the tick")
+	check.call(snap.cars.size() == 2, "LAN snapshot keeps every car")
+	check.call(
+		int(snap.cars[0].id) == 0 and int(snap.cars[1].id) == 7, "LAN snapshot keeps car ids"
+	)
+	check.call(
+		(snap.cars[0].pos as Vector3).distance_to(Vector3(1.5, 0.2, -3.0)) < 0.01,
+		"LAN snapshot keeps positions"
+	)
+	check.call(
+		absf(float(snap.cars[0].euler.y) - PI * 0.5) < 0.01, "LAN snapshot keeps the heading"
+	)
+	check.call(
+		absf(float(snap.cars[0].speed) - 80.0) < 0.2, "LAN snapshot keeps high speeds (no clamp)"
+	)
+	var ping := NetCodec.encode_ping(123456)
+	check.call(int(NetCodec.decode_ping(ping)) == 123456, "LAN ping keeps the timestamp")
+	check.call(
+		int(NetCodec.decode_pong(NetCodec.encode_pong(123456))) == 123456,
+		"LAN pong keeps the timestamp"
 	)

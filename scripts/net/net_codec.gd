@@ -4,14 +4,15 @@ extends RefCounted
 ## hand-rolled quantization so bandwidth stays tiny for mobile targets.
 ##
 ## Channel split (ENet):
-##   channel 0 - unreliable, time-critical: INPUT, SNAPSHOT, ACK, PING, PONG
+##   channel 0 - unreliable, time-critical: INPUT, SNAPSHOT, RACE_STATE,
+##                                         ACK, PING, PONG
 ##   channel 1 - reliable, ordered:        HELLO, WELCOME, PLAYER_LIST,
-##                                         START, FINISHED
+##                                         START, DENIED, FINISHED
 ##
 ## All packets start with a u8 message id. See docs/ARCHITECTURE.md (Phase 3)
 ## for the byte budgets; measurement lives in the net test driver.
 
-const PROTOCOL_VERSION := 3
+const PROTOCOL_VERSION := 4
 const DEFAULT_PORT := 24565
 const TICK_RATE := 120.0
 const SNAPSHOT_HZ := 20.0
@@ -31,7 +32,9 @@ const MSG_WELCOME := 0x02
 const MSG_PLAYER_LIST := 0x03
 const MSG_START := 0x04
 const MSG_FINISHED := 0x05
+const MSG_DENIED := 0x07
 const MSG_SNAPSHOT := 0x20
+const MSG_RACE_STATE := 0x21
 const MSG_ACK := 0x30
 const MSG_PONG := 0x41
 
@@ -47,8 +50,8 @@ const CARF_AI := 4
 const CARF_HUMAN := 8
 
 const ANGLE_SCALE := 32767.0 / PI  # radians -> s16
-const VEL_SCALE := 1000.0  # m/s -> mm/s, clamped to s16 range
-const VEL_MAX := 32.767
+const VEL_SCALE := 100.0  # m/s -> cm/s, clamped to s16 range (±327.67 m/s)
+const VEL_MAX := 327.67
 const PROG_UNKNOWN := 0xFFFF
 
 
@@ -210,6 +213,53 @@ static func decode_snapshot(data: PackedByteArray) -> Dictionary:
 	return {"tick": tick, "cars": cars}
 
 
+## LAN race snapshot (0.16.0): the sender's locally simulated cars, each with
+## an explicit network id (0 host, 1 client, 2..7 AI). Transform + velocity are
+## enough for the receiver to interpolate a ghost and feed the race session.
+static func encode_race_state(tick: int, cars: Array) -> PackedByteArray:
+	var buf := StreamPeerBuffer.new()
+	buf.put_u8(MSG_RACE_STATE)
+	buf.put_u32(tick)
+	buf.put_u8(cars.size())
+	for state: Dictionary in cars:
+		buf.put_u8(clampi(int(state.get("id", 0)), 0, 255))
+		var pos: Vector3 = state.get("pos", Vector3.ZERO)
+		buf.put_float(pos.x)
+		buf.put_float(pos.y)
+		buf.put_float(pos.z)
+		var euler: Vector3 = state.get("euler", Vector3.ZERO)
+		for angle in [euler.x, euler.y, euler.z]:
+			buf.put_16(int(round(clampf(float(angle), -PI, PI) * ANGLE_SCALE)))
+		var vel: Vector3 = state.get("vel", Vector3.ZERO)
+		for axis in [vel.x, vel.y, vel.z]:
+			buf.put_16(int(round(clampf(float(axis), -VEL_MAX, VEL_MAX) * VEL_SCALE)))
+	return buf.data_array
+
+
+static func decode_race_state(data: PackedByteArray) -> Dictionary:
+	var buf := StreamPeerBuffer.new()
+	buf.data_array = data
+	buf.seek(1)
+	var tick := buf.get_u32()
+	var count := buf.get_u8()
+	var cars: Array = []
+	for i in range(count):
+		var id := buf.get_u8()
+		var pos := Vector3(buf.get_float(), buf.get_float(), buf.get_float())
+		var euler := Vector3(
+			float(buf.get_16()) / ANGLE_SCALE,
+			float(buf.get_16()) / ANGLE_SCALE,
+			float(buf.get_16()) / ANGLE_SCALE
+		)
+		var vel := Vector3(
+			float(buf.get_16()) / VEL_SCALE,
+			float(buf.get_16()) / VEL_SCALE,
+			float(buf.get_16()) / VEL_SCALE
+		)
+		cars.append({"id": id, "pos": pos, "euler": euler, "vel": vel, "speed": vel.length()})
+	return {"tick": tick, "cars": cars}
+
+
 # ---------------------------------------------------------------- lobby
 
 
@@ -279,12 +329,20 @@ static func decode_player_list(data: PackedByteArray) -> Array:
 	return players
 
 
-static func encode_start(seed: int, laps: int, car_count: int) -> PackedByteArray:
+## Host -> client race config (0.16.0). The host owns track, laps,
+## difficulty, weather and tyre; the client rebuilds the same race.
+static func encode_start(config: Dictionary) -> PackedByteArray:
 	var buf := StreamPeerBuffer.new()
 	buf.put_u8(MSG_START)
-	buf.put_u32(seed)
-	buf.put_u8(laps)
-	buf.put_u8(car_count)
+	buf.put_u32(int(config.get("seed", 1)))
+	buf.put_u8(clampi(int(config.get("laps", 5)), 1, 99))
+	put_pstr(buf, str(config.get("track", "endurance_run")))
+	put_pstr(buf, str(config.get("difficulty", "pro")))
+	put_pstr(buf, str(config.get("tyre", "medium")))
+	put_pstr(buf, str(config.get("weather", "dry")))
+	buf.put_u8(1 if bool(config.get("qualifying", false)) else 0)
+	buf.put_u8(1 if bool(config.get("pit_stops", false)) else 0)
+	buf.put_u8(clampi(int(config.get("ai_count", 6)), 0, 7))
 	return buf.data_array
 
 
@@ -292,7 +350,31 @@ static func decode_start(data: PackedByteArray) -> Dictionary:
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = data
 	buf.seek(1)
-	return {"seed": buf.get_u32(), "laps": buf.get_u8(), "car_count": buf.get_u8()}
+	return {
+		"seed": buf.get_u32(),
+		"laps": buf.get_u8(),
+		"track": get_pstr(buf),
+		"difficulty": get_pstr(buf),
+		"tyre": get_pstr(buf),
+		"weather": get_pstr(buf),
+		"qualifying": buf.get_u8() == 1,
+		"pit_stops": buf.get_u8() == 1,
+		"ai_count": buf.get_u8(),
+	}
+
+
+static func encode_denied(reason: String) -> PackedByteArray:
+	var buf := StreamPeerBuffer.new()
+	buf.put_u8(MSG_DENIED)
+	put_pstr(buf, reason)
+	return buf.data_array
+
+
+static func decode_denied(data: PackedByteArray) -> String:
+	var buf := StreamPeerBuffer.new()
+	buf.data_array = data
+	buf.seek(1)
+	return get_pstr(buf)
 
 
 ## classification: Array of {slot, position, laps, best_lap, finish_time}
@@ -368,6 +450,20 @@ static func encode_ping(time_ms: int) -> PackedByteArray:
 
 
 static func decode_ping(data: PackedByteArray) -> int:
+	var buf := StreamPeerBuffer.new()
+	buf.data_array = data
+	buf.seek(1)
+	return buf.get_u32()
+
+
+static func encode_pong(time_ms: int) -> PackedByteArray:
+	var buf := StreamPeerBuffer.new()
+	buf.put_u8(MSG_PONG)
+	buf.put_u32(time_ms)
+	return buf.data_array
+
+
+static func decode_pong(data: PackedByteArray) -> int:
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = data
 	buf.seek(1)
