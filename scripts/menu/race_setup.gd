@@ -15,6 +15,7 @@ var _qualify_buttons: Dictionary = {}
 var _pit_buttons: Dictionary = {}
 var _tyre_buttons: Dictionary = {}
 var _weather_buttons: Dictionary = {}
+var _live_buttons: Dictionary = {}
 
 
 func _init(launch_mode: String) -> void:
@@ -122,6 +123,16 @@ func _init(launch_mode: String) -> void:
 				_pick_weather,
 				str(Settings.race.get("weather", "dry")),
 				110.0
+			)
+		)
+		right.add_child(
+			_section_block(
+				"LIVE WEATHER",
+				["on", "off"],
+				_live_buttons,
+				_pick_live_weather,
+				"on" if bool(Settings.race.get("dynamic_weather", true)) else "off",
+				96.0
 			)
 		)
 
@@ -258,3 +269,10 @@ func _pick_weather(kind: String) -> void:
 	Settings.race["weather"] = kind_id
 	Settings.save_settings()
 	_sync_buttons(_weather_buttons, kind_id)
+
+
+func _pick_live_weather(value: String) -> void:
+	Sfx.select()
+	Settings.race["dynamic_weather"] = value == "on"
+	Settings.save_settings()
+	_sync_buttons(_live_buttons, value)

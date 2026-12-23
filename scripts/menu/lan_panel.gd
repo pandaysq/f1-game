@@ -182,6 +182,7 @@ func _start() -> void:
 				"weather": WeatherState.sanitize(str(race.get("weather", "dry"))),
 				"qualifying": false,
 				"pit_stops": false,
+				"dynamic_weather": bool(race.get("dynamic_weather", true)),
 				"ai_count": 6,
 			}
 		)

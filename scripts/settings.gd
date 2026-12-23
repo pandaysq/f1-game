@@ -9,11 +9,13 @@ extends Node
 
 const SAVE_PATH := "user://settings.cfg"
 
-## Tracks selectable in the race setup screen (0.6.0). The diorama environment
-## is authored for endurance_run; APEX_TRACK can still point at a test track
-## for headless runs, but the player menu lists only the production map.
+## Tracks selectable in the race setup screen (0.6.0; 0.19.0 adds Velocity Bay
+## and Harbor Twist). The diorama environment is authored for endurance_run;
+## the other two run on generated road/kerbs/barriers/grass scenery.
 const TRACKS := [
 	{"id": "endurance_run", "name": "ENDURANCE RUN", "path": "res://tracks/endurance_run.json"},
+	{"id": "velocity_bay", "name": "VELOCITY BAY", "path": "res://tracks/velocity_bay.json"},
+	{"id": "harbor_twist", "name": "HARBOR TWIST", "path": "res://tracks/harbor_twist.json"},
 ]
 const DEFAULT_TRACK := "endurance_run"
 
@@ -58,6 +60,7 @@ var race: Dictionary = {
 	"difficulty": "pro",
 	"tyre": "medium",
 	"weather": "dry",
+	"dynamic_weather": true,
 	"qualifying": true,
 	"pit_stops": true,
 }
@@ -135,6 +138,7 @@ func load_settings() -> void:
 	if not WeatherState.is_valid(str(race.get("weather", "dry"))):
 		race["weather"] = WeatherState.DEFAULT_TYPE
 	race["tyre"] = TyreCompound.sanitize(str(race.get("tyre", TyreCompound.DEFAULT_COMPOUND)))
+	race["dynamic_weather"] = bool(race.get("dynamic_weather", true))
 	race["qualifying"] = bool(race.get("qualifying", true))
 	race["pit_stops"] = bool(race.get("pit_stops", true))
 	vibration = bool(cf.get_value("game", "vibration", vibration))

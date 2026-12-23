@@ -14,7 +14,7 @@ var _sprays: Array[GPUParticles3D] = []
 ## wetness: track wetness 0..1 (WeatherState); cars: live Car nodes the
 ## spray emitters attach to. The node itself follows the active camera.
 func _init(wetness: float, cars: Array) -> void:
-	_wetness = clampf(wetness, 0.05, 1.0)
+	_wetness = clampf(wetness, 0.0, 1.0)
 	_cars = cars
 	_rain = _make_rain()
 	add_child(_rain)
@@ -24,6 +24,24 @@ func _init(wetness: float, cars: Array) -> void:
 		_sprays.append(spray)
 
 
+## Live weather (0.19.0): rescale rain density and spray for new wetness
+## (0 hides the particles without freeing them).
+func set_wetness(wetness: float) -> void:
+	var w := clampf(wetness, 0.0, 1.0)
+	if absf(w - _wetness) < 0.005:
+		return
+	_wetness = w
+	var active := w > 0.03
+	if _rain != null:
+		_rain.amount = maxi(12, int(70.0 + 260.0 * w))
+		_rain.emitting = active
+		_rain.visible = active
+	for spray in _sprays:
+		spray.amount = maxi(4, int(10.0 + 24.0 * w))
+		spray.visible = active
+		spray.emitting = active
+
+
 func _process(_delta: float) -> void:
 	var camera := get_viewport().get_camera_3d()
 	if camera != null:
@@ -31,7 +49,7 @@ func _process(_delta: float) -> void:
 	for i in range(mini(_sprays.size(), _cars.size())):
 		var car := _cars[i] as Car
 		if car != null:
-			_sprays[i].emitting = car.linear_velocity.length() > 8.0
+			_sprays[i].emitting = _wetness > 0.03 and car.linear_velocity.length() > 8.0
 
 
 ## Camera-following rain: a wide flat emission box high above the camera,
@@ -42,6 +60,8 @@ func _make_rain() -> GPUParticles3D:
 	rain.lifetime = 0.7
 	rain.preprocess = 0.7
 	rain.position = Vector3(0, 13.0, 0)
+	rain.visible = _wetness > 0.03
+	rain.emitting = _wetness > 0.03
 	rain.process_material = _particle_material(
 		Vector3(0, -1, 0), 4.0, 4.0, 9.0, Vector3(0, -38, 0), Vector3(26, 2, 26)
 	)
@@ -56,6 +76,7 @@ func _make_spray() -> GPUParticles3D:
 	spray.amount = int(10.0 + 24.0 * _wetness)
 	spray.lifetime = 0.45
 	spray.position = Vector3(0, 0.2, 1.6)
+	spray.visible = _wetness > 0.03
 	spray.process_material = _particle_material(
 		Vector3(0, 1.0, 1.0), 22.0, 3.0, 8.0, Vector3(0, -9, 0), Vector3(0.75, 0.12, 0.35)
 	)

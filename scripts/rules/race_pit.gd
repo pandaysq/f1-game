@@ -186,6 +186,12 @@ func on_lap_completed(car_index: int) -> void:
 	driver.request_pit(TyreCompound.strategy_pick(WeatherState.wetness(_weather_kind), laps_left))
 
 
+## Live weather (0.19.0): AI pit compound choice follows the current weather
+## kind instead of the weather at the start of the race.
+func set_weather_kind(kind: String) -> void:
+	_weather_kind = WeatherState.sanitize(kind)
+
+
 func player_in_pit() -> bool:
 	return player_state != ""
 

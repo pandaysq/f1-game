@@ -12,7 +12,7 @@ extends RefCounted
 ## All packets start with a u8 message id. See docs/ARCHITECTURE.md (Phase 3)
 ## for the byte budgets; measurement lives in the net test driver.
 
-const PROTOCOL_VERSION := 4
+const PROTOCOL_VERSION := 5
 const DEFAULT_PORT := 24565
 const TICK_RATE := 120.0
 const SNAPSHOT_HZ := 20.0
@@ -342,6 +342,8 @@ static func encode_start(config: Dictionary) -> PackedByteArray:
 	put_pstr(buf, str(config.get("weather", "dry")))
 	buf.put_u8(1 if bool(config.get("qualifying", false)) else 0)
 	buf.put_u8(1 if bool(config.get("pit_stops", false)) else 0)
+	# v5 (0.19.0): live weather flag, same seed drives both peers' timeline.
+	buf.put_u8(1 if bool(config.get("dynamic_weather", true)) else 0)
 	buf.put_u8(clampi(int(config.get("ai_count", 6)), 0, 7))
 	return buf.data_array
 
@@ -359,6 +361,7 @@ static func decode_start(data: PackedByteArray) -> Dictionary:
 		"weather": get_pstr(buf),
 		"qualifying": buf.get_u8() == 1,
 		"pit_stops": buf.get_u8() == 1,
+		"dynamic_weather": buf.get_u8() == 1,
 		"ai_count": buf.get_u8(),
 	}
 

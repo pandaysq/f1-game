@@ -190,6 +190,7 @@ func start_race(config: Dictionary) -> bool:
 		"weather": str(config.get("weather", "dry")),
 		"qualifying": bool(config.get("qualifying", false)),
 		"pit_stops": bool(config.get("pit_stops", false)),
+		"dynamic_weather": bool(config.get("dynamic_weather", true)),
 		"ai_count": clampi(int(config.get("ai_count", 6)), 0, 6),
 		"seed": randi_range(1, 2147483647),
 	}

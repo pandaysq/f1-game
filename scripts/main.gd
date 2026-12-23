@@ -52,7 +52,15 @@ var ghost_car: GhostCar
 var ghost_recorder := GhostRecorder.new()
 var rain_fx: RainFx
 var weather_kind := "dry"
+var weather_cycle: WeatherCycle
 var race_pit: RacePit
+var _applied_wetness := -1.0
+var _weather_ui_timer := 0.0
+var _lights_cache: Array = []
+var _base_light_energy: Array[float] = []
+var _fog_env: WorldEnvironment = null
+var _fog_created := false
+var _base_fog: Dictionary = {}
 var _race_states: Array = []  # dict pool reused per tick (no churn at 120 Hz)
 var _fps_label: Label = null  # always-on FPS chip (Settings.show_fps)
 var _fps_next_ms := 0
@@ -237,8 +245,20 @@ func _setup_race() -> void:
 	config["laps"] = clampi(int(race_cfg.get("laps", 5)), 1, 99)
 	config["pit_stops"] = bool(race_cfg.get("pit_stops", true))
 	weather_kind = _resolve_weather_kind()
-	var wetness := WeatherState.wetness(weather_kind)
-	print("[race] weather=%s wetness=%.2f" % [weather_kind, wetness])
+	# Live weather (0.19.0): start kind from the setup, deterministic timeline
+	# seeded per track/kind (or the LAN START seed) so both peers agree.
+	var live_weather := bool(race_cfg.get("dynamic_weather", true))
+	if lan:
+		live_weather = bool(NetSession.race_config.get("dynamic_weather", live_weather))
+	var weather_seed := int(race_cfg.get("seed", 0))
+	if not lan:
+		weather_seed = (
+			int(config.get("ai", {}).get("seed", 1234)) + hash(track_id) + hash(weather_kind)
+		)
+	weather_cycle = WeatherCycle.new()
+	weather_cycle.setup(weather_kind, int(config.get("laps", 5)), weather_seed, live_weather)
+	var wetness := weather_cycle.wetness()
+	print("[race] weather=%s wetness=%.2f live=%s" % [weather_kind, wetness, str(live_weather)])
 	var grid_size: int = config.get("grid_size", 8)
 	session = RaceSession.new(track, config, grid_size)
 	var grid := session.grid_transforms()
@@ -339,6 +359,7 @@ func _setup_race() -> void:
 	race_hud = RaceHud.new(cars[0], session, 0, weather_kind)
 	add_child(race_hud)
 	race_hud.attach_minimap(track, cars)
+	race_hud.set_weather_dynamic(weather_cycle.kind(), weather_cycle.forecast(0.0))
 	if lan:
 		var rival_tag := "P1" if NetSession.my_slot == 1 else "P2"
 		var rival_name := "PLAYER 1" if NetSession.my_slot == 1 else "PLAYER 2"
@@ -363,10 +384,8 @@ func _setup_race() -> void:
 	nitro_fx = NitroFx.new()
 	add_child(nitro_fx)
 
-	if wetness > 0.0:
-		_apply_wet_look(wetness)
-		rain_fx = RainFx.new(wetness, cars)
-		add_child(rain_fx)
+	_applied_wetness = wetness
+	_update_wet_visuals(wetness)
 
 	_countdown_total = float(config.get("start", {}).get("countdown_s", 3.0))
 
@@ -529,6 +548,7 @@ func _update_race(delta: float) -> void:
 		state["speed"] = NetSession.speed_for(i, cars[i].linear_velocity.length())
 	session.update(_race_states, delta)
 	race_control.update(_race_states, delta)
+	_update_weather(delta)
 	_update_ai_context()
 
 	for i in range(cars.size()):
@@ -879,27 +899,107 @@ func _resolve_weather_kind() -> String:
 	return WeatherState.sanitize(str(Settings.race.get("weather", WeatherState.DEFAULT_TYPE)))
 
 
-## Wet-weather look (0.10.0): darker sheen on the generated road ribbon,
-## dimmed sun, thin fog. The imported diorama road keeps its authored
-## texture — the rain volume, the spray and the dim light still sell the
-## conditions there (KNOWN_ISSUES).
-func _apply_wet_look(wetness: float) -> void:
-	TrackBuilder.apply_wetness(self, wetness)
-	for light in SceneQuery.all(self, "DirectionalLight3D"):
-		(light as DirectionalLight3D).light_energy *= 1.0 - 0.35 * wetness
-	var existing := SceneQuery.first(self, "WorldEnvironment") as WorldEnvironment
-	if existing != null and existing.environment != null:
-		existing.environment.fog_enabled = true
-		existing.environment.fog_density = 0.004 + 0.008 * wetness
-		existing.environment.fog_light_color = Color(0.55, 0.58, 0.62)
+## Race progress 0..1 of the leader (completed laps + current lap fraction),
+## used to drive the live-weather timeline.
+func _race_progress_fraction() -> float:
+	if session == null or cars.is_empty():
+		return 0.0
+	var best := 0.0
+	for i in range(mini(session.laps_completed.size(), cars.size())):
+		var done := float(session.laps_completed[i]) + clampf(session.progress[i], 0.0, 1.0)
+		best = maxf(best, done)
+	return clampf(best / float(maxi(session.total_laps, 1)), 0.0, 1.0)
+
+
+## Live weather tick (0.19.0): advances wetness toward the current phase,
+## then pushes grip/wear, road look, rain particles and the HUD forecast at a
+## throttled cadence (0.4 s) so the 120 Hz physics step stays cheap.
+func _update_weather(delta: float) -> void:
+	if weather_cycle == null or session == null or not session.started:
 		return
-	var env := Environment.new()
-	env.fog_enabled = true
-	env.fog_density = 0.004 + 0.008 * wetness
-	env.fog_light_color = Color(0.55, 0.58, 0.62)
-	var we := WorldEnvironment.new()
-	we.environment = env
-	add_child(we)
+	var progress := _race_progress_fraction()
+	var wet := weather_cycle.update(delta, progress)
+	_weather_ui_timer += delta
+	if _weather_ui_timer < 0.4:
+		return
+	_weather_ui_timer = 0.0
+	if absf(wet - _applied_wetness) > 0.012 or (wet <= 0.03 and _applied_wetness > 0.03):
+		_applied_wetness = wet
+		_update_wet_visuals(wet)
+		for car in cars:
+			car.track_wetness = wet
+		if race_pit != null:
+			race_pit.set_weather_kind(weather_cycle.kind())
+	if race_hud != null:
+		race_hud.set_weather_dynamic(weather_cycle.kind(), weather_cycle.forecast(progress))
+
+
+func _update_wet_visuals(wetness: float) -> void:
+	if wetness > 0.0 or not _lights_cache.is_empty():
+		_apply_wet_look(wetness)
+	if wetness > 0.0 or has_meta("wet_scanned"):
+		TrackBuilder.apply_wetness(self, wetness)
+	if wetness > 0.03:
+		if rain_fx == null:
+			rain_fx = RainFx.new(wetness, cars)
+			add_child(rain_fx)
+		else:
+			rain_fx.set_wetness(wetness)
+	elif rain_fx != null:
+		rain_fx.set_wetness(0.0)
+
+
+## Wet-weather look (0.10.0; idempotent for live weather 0.19.0): darker
+## sheen on the generated road ribbon, dimmed sun, thin fog. The imported
+## diorama road keeps its authored texture — the rain volume, the spray and
+## the dim light still sell the conditions there (KNOWN_ISSUES).
+func _apply_wet_look(wetness: float) -> void:
+	var wet := clampf(wetness, 0.0, 1.0)
+	if _lights_cache.is_empty() and _base_light_energy.is_empty():
+		for light in SceneQuery.all(self, "DirectionalLight3D"):
+			_lights_cache.append(light)
+			_base_light_energy.append((light as DirectionalLight3D).light_energy)
+	for i in range(_lights_cache.size()):
+		var lamp := _lights_cache[i] as DirectionalLight3D
+		if lamp != null:
+			lamp.light_energy = _base_light_energy[i] * (1.0 - 0.35 * wet)
+	if _fog_env == null:
+		var existing := SceneQuery.first(self, "WorldEnvironment") as WorldEnvironment
+		if existing != null:
+			_fog_env = existing
+			_fog_created = false
+			if existing.environment != null:
+				_base_fog = {
+					"enabled": existing.environment.fog_enabled,
+					"density": existing.environment.fog_density,
+					"color": existing.environment.fog_light_color,
+				}
+		elif wet > 0.0:
+			var env := Environment.new()
+			env.fog_enabled = true
+			env.fog_density = 0.004 + 0.008 * wet
+			env.fog_light_color = Color(0.55, 0.58, 0.62)
+			var we := WorldEnvironment.new()
+			we.environment = env
+			add_child(we)
+			_fog_env = we
+			_fog_created = true
+	if _fog_env == null or _fog_env.environment == null:
+		return
+	var fog_env := _fog_env.environment
+	if _fog_created:
+		fog_env.fog_enabled = wet > 0.0001
+		if wet > 0.0001:
+			fog_env.fog_density = 0.004 + 0.008 * wet
+			fog_env.fog_light_color = Color(0.55, 0.58, 0.62)
+	elif wet > 0.0001:
+		fog_env.fog_enabled = true
+		fog_env.fog_density = 0.004 + 0.008 * wet
+		fog_env.fog_light_color = Color(0.55, 0.58, 0.62)
+	elif not _base_fog.is_empty():
+		fog_env.fog_enabled = bool(_base_fog.get("enabled", false))
+		fog_env.fog_density = float(_base_fog.get("density", 0.0))
+		fog_env.fog_light_color = _base_fog.get("color", Color(0.55, 0.58, 0.62))
 
 
 ## Runs one scripted lap segment for screenshot/CI visual checks.

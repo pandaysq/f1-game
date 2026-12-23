@@ -39,6 +39,9 @@ CarSetup (гараж) + SetupStore (по трассам) + CareerSeasonStore (б
   апгрейды) ──→ Car.apply_tuning() ──→ игрок (AI/чемпионат — spec)
 Car.setup_fuel() + Car.apply_impact_damage() (топливо/урон) ──→ HUD
   (FUEL/DMG) и RacePit.repair_damage() на пит-стопе
+WeatherCycle (0.19.0, seed + прогресс лидера) ──→ wetness 0..1 ──→
+  Car.track_wetness (шины/износ), RacePit.set_weather_kind (AI пит),
+  RainFx.set_wetness, TrackBuilder.apply_wetness, свет/туман, HUD-прогноз
 ```
 
 Трассы — данные, не код. Валидатор (`tracks/validate_tracks.gd`) гоняется в CI и

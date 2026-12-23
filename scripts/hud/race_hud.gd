@@ -1,3 +1,4 @@
+# gdlint: disable=max-file-lines
 class_name RaceHud
 extends CanvasLayer
 ## Race HUD (0.9.0 restyle): F1-TV-look UI — position tower with the driver
@@ -36,6 +37,10 @@ var _fuel_label: Label
 var _damage_label: Label
 var _fuel_text := ""
 var _damage_text := ""
+var _weather_icon: TextureRect
+var _weather_label: Label
+var _weather_forecast: Label
+var _weather_kind_shown := ""
 var _speed_label: Label
 var _gear_label: Label
 var _message_box: HBoxContainer
@@ -167,11 +172,17 @@ func _init(
 	_tyre_label.text = "100%"
 	tyre_row.add_child(_tyre_label)
 	status_row.add_child(_compound_chip())
-	status_row.add_child(UiIcons.icon(WeatherState.icon(_weather), 16, Color(0.62, 0.72, 0.92)))
-	var weather_label := _styled_label(13, "semibold", F1Theme.TEXT_DIM)
-	weather_label.text = WeatherState.label(_weather)
-	weather_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	status_row.add_child(weather_label)
+	_weather_icon = UiIcons.icon(WeatherState.icon(_weather), 16, Color(0.62, 0.72, 0.92))
+	status_row.add_child(_weather_icon)
+	_weather_label = _styled_label(13, "semibold", F1Theme.TEXT_DIM)
+	_weather_label.text = WeatherState.label(_weather)
+	_weather_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	status_row.add_child(_weather_label)
+	_weather_kind_shown = WeatherState.sanitize(_weather)
+	_weather_forecast = _styled_label(13, "bold", F1Theme.YELLOW)
+	_weather_forecast.visible = false
+	_weather_forecast.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	status_row.add_child(_weather_forecast)
 	# condition row (0.18.0): fuel load + damage summary, hidden when unused.
 	var cond_row := HBoxContainer.new()
 	cond_row.add_theme_constant_override("separation", 12)
@@ -377,6 +388,20 @@ func _update_condition() -> void:
 	_damage_label.add_theme_color_override(
 		"font_color", F1Theme.RED if worst > 0.5 else F1Theme.YELLOW
 	)
+
+
+## Live weather readout (0.19.0): current kind icon/label + forecast string.
+func set_weather_dynamic(kind: String, forecast: String) -> void:
+	var k := WeatherState.sanitize(kind)
+	if k != _weather_kind_shown:
+		_weather_kind_shown = k
+		_weather_icon.texture = UiIcons.texture(WeatherState.icon(k))
+		_weather_label.text = WeatherState.label(k)
+		_weather_icon.modulate = (
+			Color(0.62, 0.72, 0.92) if WeatherState.wetness(k) > 0.0 else F1Theme.TEXT_DIM
+		)
+	_weather_forecast.text = forecast
+	_weather_forecast.visible = not forecast.is_empty()
 
 
 ## Live standings: one slab per driver — pos, bar color, tag, lap count.

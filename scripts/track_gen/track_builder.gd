@@ -406,27 +406,37 @@ static func _add_quad(
 			st.add_vertex(corners[idx])
 
 
-## Wet-road look (0.10.0): finds the generated asphalt ribbon by its
-## albedo color and darkens / polishes it. The imported diorama owns its
-## road texture and is left alone. Called once per wet race setup.
+## Wet-road look (0.10.0; idempotent for live weather in 0.19.0): finds the
+## generated asphalt ribbon materials once, caches them on `root`, then
+## darkens / polishes (or restores at wetness 0) on every weather change.
+## The imported diorama owns its road texture and is left alone.
 static func apply_wetness(root: Node3D, wetness: float) -> void:
-	if wetness <= 0.0:
-		return
-	var stack: Array[Node] = [root]
-	while not stack.is_empty():
-		var node: Node = stack.pop_back()
-		for child in node.get_children():
-			stack.append(child)
-		var mi := node as MeshInstance3D
-		if mi == null or not (mi.material_override is StandardMaterial3D):
+	var mats: Array = []
+	var cached: Variant = root.get_meta("wet_mats", null) if root.has_meta("wet_mats") else null
+	if cached is Array:
+		mats = cached
+	elif not root.has_meta("wet_scanned"):
+		root.set_meta("wet_scanned", true)
+		var stack: Array[Node] = [root]
+		while not stack.is_empty():
+			var node: Node = stack.pop_back()
+			for child in node.get_children():
+				stack.append(child)
+			var mi := node as MeshInstance3D
+			if mi == null or not (mi.material_override is StandardMaterial3D):
+				continue
+			var mat := mi.material_override as StandardMaterial3D
+			if mat.albedo_color.is_equal_approx(COLOR_ASPHALT):
+				mats.append(mat)
+		root.set_meta("wet_mats", mats)
+	var wet := clampf(wetness, 0.0, 1.0)
+	for mat_v in mats:
+		var road := mat_v as StandardMaterial3D
+		if road == null:
 			continue
-		var mat := mi.material_override as StandardMaterial3D
-		if not mat.albedo_color.is_equal_approx(COLOR_ASPHALT):
-			continue
-		var wet := clampf(wetness, 0.0, 1.0)
-		mat.albedo_color = COLOR_ASPHALT.lerp(Color(0.05, 0.06, 0.09), wet * 0.9)
-		mat.roughness = maxf(0.95 - 0.6 * wet, 0.15)
-		mat.metallic = 0.25 * wet
+		road.albedo_color = COLOR_ASPHALT.lerp(Color(0.05, 0.06, 0.09), wet * 0.9)
+		road.roughness = maxf(0.95 - 0.6 * wet, 0.15)
+		road.metallic = 0.25 * wet
 
 
 static func _mesh_instance(

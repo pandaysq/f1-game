@@ -30,6 +30,7 @@ static func run(check: Callable, root: Node) -> void:
 	_test_garage_setup(check)
 	_test_career_season(check)
 	_test_fuel_and_damage(check)
+	_test_live_weather_and_tracks(check)
 	settings.free()
 
 
@@ -44,6 +45,8 @@ static func _test_track_registry(
 	check.call(settings.track_path("nope") == "", "unknown track id maps to empty path")
 	check.call(settings.track_name("endurance_run") == "ENDURANCE RUN", "track display name lookup")
 	check.call(settings.track_name("custom") == "CUSTOM", "unknown track name falls back to id")
+	check.call(settings.track_path("velocity_bay") != "", "track registry maps velocity_bay")
+	check.call(settings.track_path("harbor_twist") != "", "track registry maps harbor_twist")
 	var laps: Array = settings_script.get_script_constant_map().get("LAP_CHOICES", [])
 	var levels: Array = settings_script.get_script_constant_map().get("AI_LEVELS", [])
 	check.call(
@@ -404,7 +407,7 @@ static func _test_physics_extras(check: Callable) -> void:
 
 
 static func _test_lan_codec(check: Callable) -> void:
-	check.call(NetCodec.PROTOCOL_VERSION >= 4, "LAN protocol is version 4")
+	check.call(NetCodec.PROTOCOL_VERSION >= 5, "LAN protocol is version 5")
 	var config := {
 		"seed": 424242,
 		"laps": 7,
@@ -414,6 +417,7 @@ static func _test_lan_codec(check: Callable) -> void:
 		"weather": "wet",
 		"qualifying": false,
 		"pit_stops": false,
+		"dynamic_weather": false,
 		"ai_count": 6,
 	}
 	var start := NetCodec.decode_start(NetCodec.encode_start(config))
@@ -425,6 +429,7 @@ static func _test_lan_codec(check: Callable) -> void:
 	check.call(str(start.weather) == "wet", "LAN start keeps the weather")
 	check.call(not bool(start.qualifying), "LAN start forces no qualifying")
 	check.call(not bool(start.pit_stops), "LAN start forces no pit stops")
+	check.call(not bool(start.dynamic_weather), "LAN start keeps the live weather flag")
 	check.call(int(start.ai_count) == 6, "LAN start keeps six AI cars")
 	check.call(
 		NetCodec.decode_denied(NetCodec.encode_denied("LOBBY FULL")) == "LOBBY FULL",
@@ -766,3 +771,104 @@ static func _test_fuel_and_damage(check: Callable) -> void:
 		"repair restores clean multipliers"
 	)
 	car.free()
+
+
+# ------------------------------------------------- live weather & new tracks
+
+
+static func _test_live_weather_and_tracks(check: Callable) -> void:
+	for track_id in ["velocity_bay", "harbor_twist"]:
+		var track := TrackData.load_from("res://tracks/%s.json" % track_id)
+		check.call(track != null, "%s parses" % track_id)
+		if track == null:
+			continue
+		check.call(
+			TrackValidator.validate(track).is_empty(), "%s passes the track validator" % track_id
+		)
+		check.call(track.lap_length() > 1200.0, "%s has a real lap length" % track_id)
+		var lane := PitLane.from_track(track)
+		check.call(lane.valid, "%s has a usable pit lane" % track_id)
+		check.call(track.drs_zones.size() >= 1, "%s defines at least one DRS zone" % track_id)
+
+	var off := WeatherCycle.build_phases("dry", 99, false)
+	check.call(
+		off.size() == 1 and str(off[0]["kind"]) == "dry",
+		"live weather off keeps one constant phase"
+	)
+	var timeline_a := WeatherCycle.build_phases("dry", 777, true)
+	var timeline_b := WeatherCycle.build_phases("dry", 777, true)
+	check.call(timeline_a == timeline_b, "weather timeline is deterministic for a seed")
+	var saw_dry_only := false
+	var saw_shower := false
+	for seed in range(1, 41):
+		var phases := WeatherCycle.build_phases("dry", seed, true)
+		check.call(
+			str(phases[0]["kind"]) == "dry" and float(phases[0]["at"]) == 0.0,
+			"dry timeline starts dry"
+		)
+		if phases.size() == 1:
+			saw_dry_only = true
+		else:
+			saw_shower = true
+		var last_at := -1.0
+		for phase in phases:
+			var at := float(phase["at"])
+			check.call(WeatherState.is_valid(str(phase["kind"])), "weather phase kind is valid")
+			check.call(at > last_at, "weather phases are ordered")
+			if last_at >= 0.0:
+				check.call(
+					at >= last_at + WeatherCycle.MIN_PHASE_GAP - 0.0001, "weather phases keep a gap"
+				)
+			last_at = at
+	check.call(saw_dry_only, "some dry races stay dry")
+	check.call(saw_shower, "some dry races get a shower")
+	for kind in ["light", "heavy"]:
+		var timeline := WeatherCycle.build_phases(str(kind), 123, true)
+		check.call(
+			str(timeline[0]["kind"]) == str(kind), "%s timeline starts with its weather" % kind
+		)
+
+	check.call(WeatherCycle.kind_for_wetness(0.0) == "dry", "wetness 0 reads dry")
+	check.call(WeatherCycle.kind_for_wetness(0.45) == "light", "wetness 0.45 reads light rain")
+	check.call(WeatherCycle.kind_for_wetness(0.85) == "heavy", "wetness 0.85 reads heavy rain")
+	var sample := [{"at": 0.0, "kind": "dry"}, {"at": 0.5, "kind": "light"}]
+	check.call(WeatherCycle.target_at(sample, 0.2) == "dry", "target phase before the switch")
+	check.call(WeatherCycle.target_at(sample, 0.6) == "light", "target phase after the switch")
+	check.call(
+		WeatherCycle.forecast_text([{"at": 0.0, "kind": "dry"}], 0.2, 0.0, 5) == "STAYING DRY",
+		"constant dry forecast says staying dry"
+	)
+	var sample_drying := [{"at": 0.0, "kind": "light"}, {"at": 0.4, "kind": "dry"}]
+	check.call(
+		WeatherCycle.forecast_text(sample_drying, 0.45, 0.2, 5) == "DRYING",
+		"forecast reports drying when wetness drops"
+	)
+	check.call(
+		WeatherCycle.forecast_text(sample, 0.6, 0.1, 5) == "RAIN ARRIVING",
+		"forecast warns before rain arrives"
+	)
+	check.call(
+		WeatherCycle.forecast_text(sample, 0.1, 0.0, 5) == "RAIN LAP 3",
+		"forecast names the lap of the next rain"
+	)
+
+	var cycle := WeatherCycle.new()
+	cycle.setup("dry", 5, 1, true)
+	cycle.phases = [{"at": 0.0, "kind": "dry"}, {"at": 0.5, "kind": "light"}]
+	check.call(is_equal_approx(cycle.wetness(), 0.0), "live cycle starts at the start wetness")
+	cycle.update(1.0, 0.6)
+	check.call(
+		is_equal_approx(cycle.wetness(), WeatherCycle.WET_RATE),
+		"rain wets the track at WET_RATE per second"
+	)
+	cycle.update(100.0, 0.6)
+	check.call(is_equal_approx(cycle.wetness(), 0.45), "wetness ramps to the light-rain target")
+	check.call(cycle.kind() == "light", "live cycle reports light rain")
+	cycle.update(1.0, 0.2)
+	check.call(
+		is_equal_approx(cycle.wetness(), 0.45 - WeatherCycle.DRY_RATE),
+		"dry phase dries the track at DRY_RATE per second"
+	)
+	cycle.update(100.0, 0.2)
+	check.call(is_equal_approx(cycle.wetness(), 0.0), "track dries fully in a long dry phase")
+	check.call(cycle.forecast(0.2) == "RAIN LAP 3", "live cycle forecasts the next rain phase")
