@@ -1,3 +1,4 @@
+# gdlint: disable=max-file-lines
 class_name Car
 extends RigidBody3D
 ## Open-wheel car physics (Phase 1): custom raycast-suspension vehicle.
@@ -71,6 +72,16 @@ var wear_rate_mult := 1.0
 ## Pit limiter target in m/s (0 = disabled). The physics step cuts throttle
 ## and adds brake when the car is over the target; steering stays live.
 var pit_limiter_mps := 0.0
+## Fuel (0.18.0): carried mass, burned per metre scaled by throttle; an empty
+## tank drops engine output to fuel.empty_power_scale. setup_fuel() arms it.
+var fuel_enabled := false
+var fuel_left := 0.0
+var fuel_start := 0.0
+var fuel_per_meter := 0.0
+## Damage (0.18.0): 0..1 per component from contacts; repaired in the pits.
+var damage_front_wing := 0.0
+var damage_floor := 0.0
+var damage_suspension := 0.0
 
 # dynamic (relaxation-length) slip states per wheel
 var _slip_lon_state: Array[float] = [0.0, 0.0, 0.0, 0.0]
@@ -168,6 +179,15 @@ var _base_rr_coeff := 0.013
 var _setup_grip_mult := 1.0
 var _setup_rr_mult := 1.0
 var _upgrade_wear_mult := 1.0
+var _fuel_cfg: Dictionary = {}
+var _damage_cfg: Dictionary = {}
+var _fuel_mass_accum := 0.0
+var _upgrade_mass_delta := 0.0
+# cached damage multipliers (recomputed on impact / repair, read per tick)
+var _dmg_front_df := 1.0
+var _dmg_rear_df := 1.0
+var _dmg_drag := 1.0
+var _dmg_grip := 1.0
 
 
 func _ready() -> void:
@@ -182,6 +202,8 @@ func _ready() -> void:
 	_nitro_cfg = data.get("nitro", {})
 	_engine_cfg = data.get("engine", {})
 	_kerb_cfg = data.get("kerb", {})
+	_fuel_cfg = data.get("fuel", {})
+	_damage_cfg = data.get("damage", {})
 	_mass = float(data.get("mass_kg", 750.0))
 	# 120 Hz hot path: read every JSON constant once instead of per tick
 	_wheel_radius_m = float(data.get("wheel", {}).get("radius_m", 0.33))
@@ -303,6 +325,7 @@ func _physics_process(delta: float) -> void:
 	kerb_level = maxf(kerb_level - KERB_DECAY_PER_S * delta, 0.0)
 	var input := _gather_input()
 	pit_limiter_tick(input)
+	_burn_fuel(float(input.get("throttle", 0.0)), delta)
 	if bool(input.get("reverse", false)):
 		toggle_reverse()
 	_update_steering(input, delta)
@@ -382,8 +405,8 @@ func apply_tuning(setup: Dictionary, upgrades: Dictionary = {}) -> void:
 	_setup_rr_mult = float(s["rolling_resistance"])
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
 	center_of_mass = Vector3(0.0, _base_com_y + float(s["com_dy"]), 0.0)
-	_mass = _base_mass + float(u["mass_delta"])
-	mass = _mass
+	_upgrade_mass_delta = float(u["mass_delta"])
+	_apply_effective_mass()
 	_upgrade_wear_mult = float(u["wear"])
 	if powertrain != null:
 		powertrain.torque_mult = float(u["torque"])
@@ -403,6 +426,141 @@ func tuning_snapshot() -> Dictionary:
 		"torque_mult": powertrain.torque_mult if powertrain != null else 1.0,
 		"wear_mult": _upgrade_wear_mult,
 	}
+
+
+## Starts a race fuel load (0.18.0). burn_kg_per_lap 0 means no burn (time
+## trial ballast / tests); the mass immediately includes the fuel.
+func setup_fuel(start_kg: float, burn_kg_per_lap: float, lap_length_m: float = 0.0) -> void:
+	var tank := float(_fuel_cfg.get("tank_kg", 100.0))
+	fuel_start = clampf(start_kg, 0.0, tank)
+	fuel_left = fuel_start
+	fuel_enabled = fuel_start > 0.0
+	if burn_kg_per_lap > 0.0 and lap_length_m > 0.0:
+		fuel_per_meter = burn_kg_per_lap / lap_length_m
+	else:
+		fuel_per_meter = 0.0
+	_fuel_mass_accum = 0.0
+	_apply_effective_mass()
+
+
+## Race fuel load: laps x per_lap x race_fraction + reserve, capped by tank.
+static func race_fuel_kg(laps: int, cfg: Dictionary) -> float:
+	var tank := float(cfg.get("tank_kg", 100.0))
+	var per_lap := float(cfg.get("per_lap_kg", 12.0))
+	var frac := float(cfg.get("race_fraction", 0.78))
+	var reserve := float(cfg.get("reserve_kg", 6.0))
+	return clampf(float(maxi(laps, 0)) * per_lap * frac + reserve, 0.0, tank)
+
+
+## Pure fuel burn [kg]: distance x per-metre rate x throttle scaling.
+static func fuel_burn_kg(
+	distance_m: float, per_meter_kg: float, throttle: float, floor_frac: float
+) -> float:
+	if distance_m <= 0.0 or per_meter_kg <= 0.0:
+		return 0.0
+	var floor_v := clampf(floor_frac, 0.0, 1.0)
+	return distance_m * per_meter_kg * (floor_v + (1.0 - floor_v) * clampf(throttle, 0.0, 1.0))
+
+
+func fuel_frac() -> float:
+	if not fuel_enabled or fuel_start <= 0.0:
+		return 0.0
+	return clampf(fuel_left / fuel_start, 0.0, 1.0)
+
+
+func fuel_empty() -> bool:
+	return fuel_enabled and fuel_left <= 0.0001
+
+
+func engine_power_scale() -> float:
+	if not fuel_empty():
+		return 1.0
+	return float(_fuel_cfg.get("empty_power_scale", 0.25))
+
+
+func _burn_fuel(throttle: float, delta: float) -> void:
+	if not fuel_enabled or fuel_per_meter <= 0.0 or fuel_left <= 0.0:
+		return
+	var distance := linear_velocity.length() * delta
+	var burn := fuel_burn_kg(
+		distance, fuel_per_meter, throttle, float(_fuel_cfg.get("throttle_floor", 0.35))
+	)
+	fuel_left = maxf(fuel_left - burn, 0.0)
+	_fuel_mass_accum += burn
+	if _fuel_mass_accum >= float(_fuel_cfg.get("mass_update_step_kg", 0.25)) or fuel_left <= 0.0:
+		_fuel_mass_accum = 0.0
+		_apply_effective_mass()
+
+
+func _apply_effective_mass() -> void:
+	_mass = _base_mass + _upgrade_mass_delta + (fuel_left if fuel_enabled else 0.0)
+	mass = _mass
+
+
+## Impact damage (0.18.0): strength 0..1.5 scales the three components.
+func apply_impact_damage(strength: float) -> void:
+	var s := clampf(strength, 0.0, 1.5)
+	if s <= 0.0:
+		return
+	damage_front_wing = clampf(
+		damage_front_wing + s * float(_damage_cfg.get("front_wing_per_impact", 0.30)), 0.0, 1.0
+	)
+	damage_floor = clampf(
+		damage_floor + s * float(_damage_cfg.get("floor_per_impact", 0.20)), 0.0, 1.0
+	)
+	damage_suspension = clampf(
+		damage_suspension + s * float(_damage_cfg.get("suspension_per_impact", 0.15)), 0.0, 1.0
+	)
+	_refresh_damage_factors()
+
+
+func repair_damage() -> void:
+	damage_front_wing = 0.0
+	damage_floor = 0.0
+	damage_suspension = 0.0
+	_refresh_damage_factors()
+
+
+func damage_summary() -> Dictionary:
+	return {
+		"front_wing": damage_front_wing,
+		"floor": damage_floor,
+		"suspension": damage_suspension,
+	}
+
+
+## Damage multipliers: aero/grip losses and drag gain.
+func damage_factors() -> Dictionary:
+	return {
+		"front_df":
+		(
+			1.0
+			- (
+				float(_damage_cfg.get("front_wing_df_loss_max", 0.35))
+				* clampf(damage_front_wing, 0.0, 1.0)
+			)
+		),
+		"rear_df":
+		1.0 - float(_damage_cfg.get("floor_df_loss_max", 0.20)) * clampf(damage_floor, 0.0, 1.0),
+		"drag":
+		1.0 + float(_damage_cfg.get("floor_drag_gain_max", 0.12)) * clampf(damage_floor, 0.0, 1.0),
+		"grip":
+		(
+			1.0
+			- (
+				float(_damage_cfg.get("suspension_grip_loss_max", 0.15))
+				* clampf(damage_suspension, 0.0, 1.0)
+			)
+		),
+	}
+
+
+func _refresh_damage_factors() -> void:
+	var f := damage_factors()
+	_dmg_front_df = float(f["front_df"])
+	_dmg_rear_df = float(f["rear_df"])
+	_dmg_drag = float(f["drag"])
+	_dmg_grip = float(f["grip"])
 
 
 func _update_steering(input: Dictionary, delta: float) -> void:
@@ -479,7 +637,7 @@ func _step_wheels(input: Dictionary, delta: float) -> void:
 		# TC as a rate-limited controller: target cut from slip error,
 		# slew toward it; no static on/off threshold hunting
 
-	var drive_torque := powertrain.wheel_torque(sim_time, throttle)
+	var drive_torque := powertrain.wheel_torque(sim_time, throttle) * engine_power_scale()
 	if bool(assists_on.get("traction_control", false)):
 		# TC as a rate-limited controller: target cut from slip error,
 		# slew toward it; no static on/off threshold hunting
@@ -559,7 +717,9 @@ func _step_wheels(input: Dictionary, delta: float) -> void:
 
 		# tire wear (0.7.0): slip energy under load eats grip over a race;
 		# the wear factor multiplies the surface friction per wheel
-		var surface_mu := _surface_grip(i) * wear_grip_factor(_wear[i], _tires) * _setup_grip_mult
+		var surface_mu := (
+			_surface_grip(i) * wear_grip_factor(_wear[i], _tires) * _setup_grip_mult * _dmg_grip
+		)
 		surface_mu *= TyreCompound.grip(compound, track_wetness, _tires)
 		var fx := TireModel.longitudinal_force(fz, slip_ratio, surface_mu, _tires)
 		var fy := -TireModel.lateral_force(fz, slip_angle, surface_mu, _tires)
@@ -836,7 +996,9 @@ func _apply_aero() -> void:
 	var mode_drag := float(mode.get("drag", 1.0))
 	# Slipstream (long-range wake) cuts drag; the active wing adds its mode
 	# multiplier on top (Straight Mode sheds both downforce and drag).
-	var drag_mult := (1.0 - clampf(aero_wake_drag, 0.0, 1.0) * _wake_drag_cut) * mode_drag
+	var drag_mult := (
+		(1.0 - clampf(aero_wake_drag, 0.0, 1.0) * _wake_drag_cut) * mode_drag * _dmg_drag
+	)
 	var drag_force := _drag_coeff * drag_mult * speed * speed
 	apply_central_force(-velocity.normalized() * drag_force)
 	# Wing balance: per-axle downforce applied at the wheel attach points.
@@ -844,8 +1006,8 @@ func _apply_aero() -> void:
 	# which is stability-friendly); 2026-spec loss is ~10-12% total.
 	var dirty_front := clampf(aero_wake_df, 0.0, 1.0) * _wake_df_loss
 	var dirty_rear := dirty_front * _wake_dirty_rear
-	var front_cf := _front_wing_cf * mode_front * (1.0 - dirty_front)
-	var rear_cf := _rear_wing_cf * mode_rear * (1.0 - dirty_rear)
+	var front_cf := _front_wing_cf * mode_front * (1.0 - dirty_front) * _dmg_front_df
+	var rear_cf := _rear_wing_cf * mode_rear * (1.0 - dirty_rear) * _dmg_rear_df
 
 	var q := speed * speed
 	# local axle offsets from the body origin (wheel attach plane)

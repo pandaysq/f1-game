@@ -37,6 +37,8 @@ RaceFlags (жёлтый hazard) + RaceControl (синий флаг, штрафы
 RaceRecords (career/championship) ──→ экран результатов
 CarSetup (гараж) + SetupStore (по трассам) + CareerSeasonStore (бюджет,
   апгрейды) ──→ Car.apply_tuning() ──→ игрок (AI/чемпионат — spec)
+Car.setup_fuel() + Car.apply_impact_damage() (топливо/урон) ──→ HUD
+  (FUEL/DMG) и RacePit.repair_damage() на пит-стопе
 ```
 
 Трассы — данные, не код. Валидатор (`tracks/validate_tracks.gd`) гоняется в CI и

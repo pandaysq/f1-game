@@ -129,6 +129,7 @@ func update(delta: float) -> void:
 		car.external_input = _pit_input(0.0, 1.0)
 		if _player_stop_left <= 0.0:
 			car.reset_tyres(player_compound)
+			car.repair_damage()
 			_session.register_pit_stop(0)
 			_serviced = true
 			player_requested = false

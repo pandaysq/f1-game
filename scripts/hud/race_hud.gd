@@ -32,6 +32,10 @@ var _ot_frac := -1.0
 var _tyre_icon: TextureRect
 var _tyre_icon_name := ""
 var _tyre_label: Label
+var _fuel_label: Label
+var _damage_label: Label
+var _fuel_text := ""
+var _damage_text := ""
 var _speed_label: Label
 var _gear_label: Label
 var _message_box: HBoxContainer
@@ -168,6 +172,15 @@ func _init(
 	weather_label.text = WeatherState.label(_weather)
 	weather_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	status_row.add_child(weather_label)
+	# condition row (0.18.0): fuel load + damage summary, hidden when unused.
+	var cond_row := HBoxContainer.new()
+	cond_row.add_theme_constant_override("separation", 12)
+	tower_box.add_child(cond_row)
+	_fuel_label = _styled_label(14, "bold", F1Theme.TEXT_DIM)
+	cond_row.add_child(_fuel_label)
+	_damage_label = _styled_label(14, "semibold", F1Theme.YELLOW)
+	_damage_label.visible = false
+	cond_row.add_child(_damage_label)
 
 	# bottom-left strip: speed + gear
 	var strip := PanelContainer.new()
@@ -203,7 +216,7 @@ func _init(
 	# request controls can never cover the leaderboard on a phone.
 	_hud_column = VBoxContainer.new()
 	_hud_column.add_theme_constant_override("separation", 10)
-	_hud_column.position = Vector2(24, 178)
+	_hud_column.position = Vector2(24, 204)
 	add_child(_hud_column)
 	_standings_box = VBoxContainer.new()
 	_standings_box.add_theme_constant_override("separation", 3)
@@ -259,6 +272,7 @@ func _process(_delta: float) -> void:
 	_update_aero()
 	_update_overtake()
 	_update_tyre()
+	_update_condition()
 	_update_pit_panel()
 	_update_standings()
 	if _minimap != null:
@@ -328,6 +342,41 @@ func _update_tyre() -> void:
 		color = F1Theme.YELLOW
 	_tyre_label.add_theme_color_override("font_color", color)
 	_tyre_icon.modulate = color
+
+
+## Fuel + damage readout (0.18.0): fuel percentage (yellow low, red empty),
+## damage percentages only when a component actually took a hit.
+func _update_condition() -> void:
+	var show_fuel := _car.fuel_enabled and _car.fuel_per_meter > 0.0
+	_fuel_label.visible = show_fuel
+	if show_fuel:
+		var pct := int(round(_car.fuel_frac() * 100.0))
+		var text := "NO FUEL" if _car.fuel_empty() else "FUEL %d%%" % pct
+		var color := F1Theme.TEXT_DIM
+		if _car.fuel_empty():
+			color = F1Theme.RED
+		elif pct <= 25:
+			color = F1Theme.YELLOW
+		if text != _fuel_text:
+			_fuel_text = text
+			_fuel_label.text = text
+		_fuel_label.add_theme_color_override("font_color", color)
+	var parts: Array[String] = []
+	if _car.damage_front_wing > 0.005:
+		parts.append("WING %d%%" % int(round(_car.damage_front_wing * 100.0)))
+	if _car.damage_floor > 0.005:
+		parts.append("FLOOR %d%%" % int(round(_car.damage_floor * 100.0)))
+	if _car.damage_suspension > 0.005:
+		parts.append("SUSP %d%%" % int(round(_car.damage_suspension * 100.0)))
+	var dmg_text := "DMG " + " ".join(parts) if not parts.is_empty() else ""
+	_damage_label.visible = not dmg_text.is_empty()
+	if dmg_text != _damage_text:
+		_damage_text = dmg_text
+		_damage_label.text = dmg_text
+	var worst := maxf(_car.damage_front_wing, maxf(_car.damage_floor, _car.damage_suspension))
+	_damage_label.add_theme_color_override(
+		"font_color", F1Theme.RED if worst > 0.5 else F1Theme.YELLOW
+	)
 
 
 ## Live standings: one slab per driver — pos, bar color, tag, lap count.

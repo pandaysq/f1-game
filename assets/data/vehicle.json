@@ -148,6 +148,25 @@
     "steering_assist_speed_gain": 0.35,
     "tc_slew_per_s": 8.0
   },
+  "fuel": {
+    "tank_kg": 100.0,
+    "per_lap_kg": 12.0,
+    "race_fraction": 0.78,
+    "reserve_kg": 6.0,
+    "throttle_floor": 0.35,
+    "empty_power_scale": 0.25,
+    "mass_update_step_kg": 0.25,
+    "time_trial_kg": 8.0
+  },
+  "damage": {
+    "front_wing_df_loss_max": 0.35,
+    "floor_df_loss_max": 0.20,
+    "floor_drag_gain_max": 0.12,
+    "suspension_grip_loss_max": 0.15,
+    "front_wing_per_impact": 0.30,
+    "floor_per_impact": 0.20,
+    "suspension_per_impact": 0.15
+  },
   "kerb": {
     "force_frac": 0.12,
     "vibration_hz": 18.0

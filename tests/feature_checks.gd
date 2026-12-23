@@ -29,6 +29,7 @@ static func run(check: Callable, root: Node) -> void:
 	_test_lan_codec(check)
 	_test_garage_setup(check)
 	_test_career_season(check)
+	_test_fuel_and_damage(check)
 	settings.free()
 
 
@@ -663,3 +664,105 @@ static func _test_career_season(check: Callable) -> void:
 	check.call(store.state().is_empty(), "corrupt career file falls back to empty")
 	DirAccess.remove_absolute(abs_path)
 	DirAccess.remove_absolute(abs_path + ".tmp")
+
+
+# ------------------------------------------------------------ fuel & damage
+
+
+static func _test_fuel_and_damage(check: Callable) -> void:
+	var data: Dictionary = (
+		JSON.parse_string(FileAccess.get_file_as_string("res://assets/data/vehicle.json"))
+		as Dictionary
+	)
+	var fuel_cfg: Dictionary = data.get("fuel", {})
+	var damage_cfg: Dictionary = data.get("damage", {})
+	check.call(not fuel_cfg.is_empty(), "vehicle.json has fuel config")
+	check.call(not damage_cfg.is_empty(), "vehicle.json has damage config")
+	var load5 := Car.race_fuel_kg(5, fuel_cfg)
+	check.call(is_equal_approx(load5, 5.0 * 12.0 * 0.78 + 6.0), "race fuel load scales with laps")
+	check.call(
+		is_equal_approx(Car.race_fuel_kg(20, fuel_cfg), 100.0), "race fuel load caps at tank"
+	)
+	check.call(
+		is_equal_approx(Car.fuel_burn_kg(100.0, 0.01, 1.0, 0.35), 1.0),
+		"full throttle burns the full per-metre rate"
+	)
+	check.call(
+		is_equal_approx(Car.fuel_burn_kg(100.0, 0.01, 0.0, 0.35), 0.35),
+		"coasting burns only the floor share"
+	)
+	check.call(Car.fuel_burn_kg(0.0, 0.01, 1.0, 0.35) == 0.0, "no distance burns no fuel")
+
+	var car := Car.new()
+	car._ready()
+	car.apply_tuning(CarSetup.default_setup(), {"chassis": 1})
+	car.setup_fuel(50.0, 12.0, 1000.0)
+	check.call(is_equal_approx(car.mass, 795.0), "fuel and chassis upgrades sum into mass")
+	check.call(is_equal_approx(car.fuel_frac(), 1.0), "full fuel tank reads 100%")
+	car.linear_velocity = Vector3(0.0, 0.0, -20.0)
+	car._burn_fuel(1.0, 1.0)
+	check.call(absf(car.fuel_left - 49.76) < 0.001, "fuel burns per metre at full throttle")
+	check.call(is_equal_approx(car.engine_power_scale(), 1.0), "engine has full power with fuel")
+	var before := car.fuel_left
+	car.linear_velocity = Vector3(0.0, 0.0, -20.0)
+	car._burn_fuel(0.0, 1.0)
+	check.call(
+		absf((before - car.fuel_left) - 0.084) < 0.002,
+		"coasting burns less fuel than full throttle"
+	)
+	car.linear_velocity = Vector3(0.0, 0.0, -50.0)
+	car._burn_fuel(1.0, 1.0)
+	check.call(is_equal_approx(car.mass, 750.0 - 5.0 + car.fuel_left), "mass tracks remaining fuel")
+	car.fuel_left = 0.001
+	car.linear_velocity = Vector3(0.0, 0.0, -50.0)
+	car._burn_fuel(1.0, 1.0)
+	check.call(car.fuel_empty(), "tank empties when fuel runs out")
+	check.call(is_equal_approx(car.engine_power_scale(), 0.25), "empty tank cuts engine power")
+	car.setup_fuel(8.0, 0.0, 1000.0)
+	car.linear_velocity = Vector3(0.0, 0.0, -50.0)
+	car._burn_fuel(1.0, 1.0)
+	check.call(is_equal_approx(car.fuel_left, 8.0), "no burn when per-lap burn is zero")
+
+	car.repair_damage()
+	var clean := car.damage_factors()
+	check.call(
+		(
+			is_equal_approx(float(clean["front_df"]), 1.0)
+			and is_equal_approx(float(clean["grip"]), 1.0)
+		),
+		"clean car has no damage multipliers"
+	)
+	car.apply_impact_damage(0.5)
+	check.call(absf(car.damage_front_wing - 0.15) < 0.001, "impact damages the front wing")
+	check.call(absf(car.damage_floor - 0.10) < 0.001, "impact damages the floor")
+	check.call(absf(car.damage_suspension - 0.075) < 0.001, "impact damages the suspension")
+	var hurt := car.damage_factors()
+	check.call(
+		is_equal_approx(float(hurt["front_df"]), 1.0 - 0.35 * 0.15),
+		"wing damage cuts front downforce"
+	)
+	check.call(
+		is_equal_approx(float(hurt["rear_df"]), 1.0 - 0.20 * 0.10),
+		"floor damage cuts rear downforce"
+	)
+	check.call(is_equal_approx(float(hurt["drag"]), 1.0 + 0.12 * 0.10), "floor damage adds drag")
+	check.call(
+		is_equal_approx(float(hurt["grip"]), 1.0 - 0.15 * 0.075),
+		"suspension damage cuts mechanical grip"
+	)
+	for i in range(5):
+		car.apply_impact_damage(1.5)
+	check.call(
+		is_equal_approx(car.damage_front_wing, 1.0) and is_equal_approx(car.damage_suspension, 1.0),
+		"damage clamps at 100%"
+	)
+	car.repair_damage()
+	check.call(
+		is_equal_approx(car.damage_front_wing, 0.0) and is_equal_approx(car.damage_suspension, 0.0),
+		"pit repair resets all damage"
+	)
+	check.call(
+		is_equal_approx(float(car.damage_factors()["grip"]), 1.0),
+		"repair restores clean multipliers"
+	)
+	car.free()

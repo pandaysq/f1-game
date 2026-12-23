@@ -66,6 +66,7 @@ var _race_over := false
 var _prev_nitro := false
 var _touch_overtake := false
 var _reset_ready_ms := 0
+var _damage_ready_ms := 0
 
 # Dev screenshot hook: APEX_SHOT_DIR=<dir> APEX_SHOT_PLAN="2.0:cockpit,5.0:chase,8.0:top"
 # Optional APEX_DRIVE=1 drives the car gently so shots show real action.
@@ -313,6 +314,16 @@ func _setup_race() -> void:
 	if _mode == "career":
 		career_upgrades = CareerSeasonStore.new().upgrades()
 	cars[0].apply_tuning(SetupStore.new().load_for(track_id), career_upgrades)
+	# Fuel (0.18.0): every locally simulated car carries race fuel as mass.
+	# Remote LAN ghosts are skipped (their physics is disabled anyway).
+	var fuel_cfg: Dictionary = vehicle.get("fuel", {})
+	var fuel_per_lap := float(fuel_cfg.get("per_lap_kg", 12.0))
+	var race_fuel := Car.race_fuel_kg(int(config["laps"]), fuel_cfg)
+	var lap_len := track.lap_length()
+	for j in range(cars.size()):
+		var simulated := j == 0 or not lan or (NetSession.is_host_game() and j <= ai_count)
+		if simulated:
+			cars[j].setup_fuel(race_fuel, fuel_per_lap, lap_len)
 	for j in range(cars.size()):
 		var st: Dictionary = {
 			"pos": cars[j].global_transform.origin,
@@ -631,6 +642,14 @@ func _on_player_contact(body: Node) -> void:
 	Vibration.crash(strength)
 	if race_control != null:
 		race_control.on_contact(body)
+	# Impact damage (0.18.0): only real race sessions, rate-limited so a
+	# barrier scrape does not stack several contacts into one crash.
+	var can_damage := _mode != "tt" and not _qualifying and not _race_over
+	if can_damage and speed >= 8.0:
+		var now := Time.get_ticks_msec()
+		if now >= _damage_ready_ms:
+			_damage_ready_ms = now + 400
+			cars[0].apply_impact_damage(clampf((speed - 6.0) / 22.0, 0.0, 1.25))
 
 
 ## Visual QA: fabricate a classified race through the real results path so
