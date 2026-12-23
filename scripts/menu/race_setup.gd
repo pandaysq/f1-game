@@ -16,6 +16,7 @@ var _pit_buttons: Dictionary = {}
 var _tyre_buttons: Dictionary = {}
 var _weather_buttons: Dictionary = {}
 var _live_buttons: Dictionary = {}
+var _track_info: Label = null
 
 
 func _init(launch_mode: String) -> void:
@@ -55,6 +56,13 @@ func _init(launch_mode: String) -> void:
 			str(Settings.race.get("track", Settings.DEFAULT_TRACK))
 		)
 	)
+	_track_info = Label.new()
+	_track_info.add_theme_font_override("font", F1Theme.font("semibold"))
+	_track_info.add_theme_font_size_override("font_size", 14)
+	_track_info.add_theme_color_override("font_color", F1Theme.TEXT_DIM)
+	_track_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_track_info)
+	_refresh_track_info()
 
 	if _mode == "race":
 		var columns := HBoxContainer.new()
@@ -136,7 +144,18 @@ func _init(launch_mode: String) -> void:
 			)
 		)
 
-	box.add_child(_spacer(8))
+	box.add_child(_spacer(4))
+	var controls := Label.new()
+	controls.text = (
+		"W/S GAS·BRAKE  ·  A/D STEER  ·  SHIFT NITRO  ·  "
+		+ "F OVERTAKE  ·  P PIT  ·  R RESET  ·  ESC PAUSE"
+	)
+	controls.add_theme_font_override("font", F1Theme.font("semibold"))
+	controls.add_theme_font_size_override("font_size", 13)
+	controls.add_theme_color_override("font_color", Color(1, 1, 1, 0.45))
+	controls.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(controls)
+	box.add_child(_spacer(4))
 	var start_label := "START RACE" if _mode == "race" else "START TIME TRIAL"
 	var start := F1Theme.button(start_label, 30, Vector2(380, 60))
 	start.pressed.connect(_launch)
@@ -225,6 +244,29 @@ func _pick_track(track_id: String) -> void:
 	Settings.race["track"] = track_id
 	Settings.save_settings()
 	_sync_buttons(_track_buttons, track_id)
+	_refresh_track_info()
+
+
+## One-line fact sheet under the track choice (1.0.0): lap length + features.
+func _refresh_track_info() -> void:
+	if _track_info == null:
+		return
+	var id := str(Settings.race.get("track", Settings.DEFAULT_TRACK))
+	var path := Settings.track_path(id)
+	if path.is_empty():
+		_track_info.text = ""
+		return
+	var data := TrackData.load_from(path)
+	if data == null:
+		_track_info.text = ""
+		return
+	var parts: Array[String] = ["LAP %.2f KM" % (data.lap_length() / 1000.0)]
+	var zones := data.drs_zones.size()
+	if zones > 0:
+		parts.append("%d DRS ZONE%s" % [zones, "" if zones == 1 else "S"])
+	if not data.pit_lane.is_empty():
+		parts.append("PIT LANE")
+	_track_info.text = "  ·  ".join(parts)
 
 
 func _pick_laps(laps_text: String) -> void:

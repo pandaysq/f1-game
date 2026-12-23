@@ -214,7 +214,7 @@ func _on_net_race_started(_config: Dictionary) -> void:
 
 func _add_footer() -> void:
 	var version := Label.new()
-	version.text = "APEX GP  v0.19.0"
+	version.text = "APEX GP  v1.0.0"
 	version.add_theme_font_override("font", F1Theme.font("bold"))
 	version.add_theme_font_size_override("font_size", 16)
 	version.add_theme_color_override("font_color", F1Theme.TEXT_DIM)
