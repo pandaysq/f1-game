@@ -27,6 +27,8 @@ static func run(check: Callable, root: Node) -> void:
 	_test_input_feedback(check)
 	_test_physics_extras(check)
 	_test_lan_codec(check)
+	_test_garage_setup(check)
+	_test_career_season(check)
 	settings.free()
 
 
@@ -463,3 +465,201 @@ static func _test_lan_codec(check: Callable) -> void:
 		int(NetCodec.decode_pong(NetCodec.encode_pong(123456))) == 123456,
 		"LAN pong keeps the timestamp"
 	)
+
+
+# ------------------------------------------------------------ garage setup
+
+
+static func _test_garage_setup(check: Callable) -> void:
+	var defaults := CarSetup.default_setup()
+	var m := CarSetup.mods(defaults)
+	check.call(is_equal_approx(float(m["front_wing"]), 1.0), "default front wing is stock")
+	check.call(is_equal_approx(float(m["rear_wing"]), 1.0), "default rear wing is stock")
+	check.call(is_equal_approx(float(m["downforce"]), 1.0), "default ride height is stock")
+	check.call(is_equal_approx(float(m["drag"]), 1.0), "default drag is stock")
+	check.call(is_equal_approx(float(m["stiffness"]), 1.0), "default suspension is stock")
+	check.call(
+		is_equal_approx(float(m["brake_bias"]), 0.58), "default brake bias matches vehicle.json"
+	)
+	check.call(is_equal_approx(float(m["grip"]), 1.0), "default tyre pressure is stock grip")
+	check.call(is_equal_approx(float(m["com_dy"]), 0.0), "default ride height keeps COM")
+	var top := CarSetup.mods(CarSetup.preset("TOP SPEED"))
+	var tech := CarSetup.mods(CarSetup.preset("TECHNICAL"))
+	check.call(
+		float(top["drag"]) < float(tech["drag"]), "top speed preset has less drag than technical"
+	)
+	check.call(
+		float(tech["front_wing"]) > float(top["front_wing"]),
+		"technical preset adds front downforce"
+	)
+	check.call(float(tech["stiffness"]) < 1.0, "technical preset softens the suspension")
+	var sanitized := CarSetup.normalize(
+		{"front_wing": 99, "ride_height": "moon", "brake_bias": 60.0, "tyre_pressure": 22.0}
+	)
+	check.call(int(sanitized["front_wing"]) == 3, "invalid wing step falls back to default")
+	check.call(str(sanitized["ride_height"]) == "mid", "invalid ride height falls back to default")
+	check.call(
+		int(sanitized["brake_bias"]) == 60 and sanitized["brake_bias"] is int,
+		"JSON float brake bias normalizes to an int option"
+	)
+	check.call(CarSetup.summary(defaults).size() == 5, "garage summary lists five stats")
+	for preset_name in CarSetup.PRESET_NAMES:
+		var preset := CarSetup.preset(preset_name)
+		check.call(
+			CarSetup.normalize(preset) == preset, "preset %s is legal" % preset_name.to_lower()
+		)
+
+	# SetupStore round-trip on a scratch file (never touches user://setups.json)
+	var path := "user://setup_checks.json"
+	var abs_path := ProjectSettings.globalize_path(path)
+	DirAccess.remove_absolute(abs_path)
+	var store := SetupStore.new(path)
+	check.call(store.load_for("endurance_run") == defaults, "missing setup loads defaults")
+	check.call(store.save_for("endurance_run", CarSetup.preset("TOP SPEED")), "setup saves")
+	check.call(store.has_for("endurance_run"), "saved setup is listed")
+	check.call(
+		store.load_for("endurance_run") == CarSetup.normalize(CarSetup.preset("TOP SPEED")),
+		"setup round-trips per track"
+	)
+	check.call(store.load_for("other_track") == defaults, "other track keeps defaults")
+	store.clear_for("endurance_run")
+	check.call(not store.has_for("endurance_run"), "clear_for drops the track setup")
+	DirAccess.remove_absolute(abs_path)
+	DirAccess.remove_absolute(abs_path + ".tmp")
+
+	# Car.apply_tuning: stock identity, then setup + career upgrades stack
+	# _initialize runs before the tree starts, so no node gets _ready(): call
+	# Car._ready() directly (it is plain JSON/powertrain setup, no scene use).
+	var car := Car.new()
+	car._ready()
+	car.apply_tuning(defaults)
+	var stock := car.tuning_snapshot()
+	check.call(
+		(
+			is_equal_approx(float(stock["front_wing_cf"]), 0.45)
+			and is_equal_approx(float(stock["drag_coeff"]), 0.48)
+		),
+		"stock tuning is an identity on the car"
+	)
+	check.call(is_equal_approx(float(stock["mass"]), 750.0), "stock car mass is 750 kg")
+	car.apply_tuning(CarSetup.preset("TECHNICAL"))
+	var tuned := car.tuning_snapshot()
+	check.call(
+		float(tuned["front_wing_cf"]) > float(stock["front_wing_cf"]),
+		"technical setup adds front downforce on the car"
+	)
+	check.call(
+		float(tuned["spring"]) < float(stock["spring"]), "soft suspension lowers spring rate"
+	)
+	check.call(is_equal_approx(float(tuned["brake_bias"]), 0.60), "brake bias reaches the car")
+	car.apply_tuning(defaults, {"aero": 2, "engine": 3, "chassis": 2, "brakes": 1})
+	var upg := car.tuning_snapshot()
+	check.call(
+		is_equal_approx(float(upg["rear_wing_cf"]), 0.55 * 1.05), "aero upgrades add downforce"
+	)
+	check.call(is_equal_approx(float(upg["drag_coeff"]), 0.48 * 1.03), "aero upgrades add drag")
+	check.call(is_equal_approx(float(upg["torque_mult"]), 1.06), "engine upgrades add torque")
+	check.call(is_equal_approx(float(upg["wear_mult"]), 1.03), "engine upgrades add tyre wear")
+	check.call(
+		is_equal_approx(float(upg["mass"]), 750.0 - 10.0 + 4.0),
+		"chassis lightens while brakes add mass"
+	)
+	check.call(is_equal_approx(float(upg["brake_max"]), 4000.0 * 1.03), "brake upgrades add torque")
+	car.free()
+
+
+# ------------------------------------------------------------ career season
+
+
+static func _test_career_season(check: Callable) -> void:
+	var path := "user://career_checks.json"
+	var abs_path := ProjectSettings.globalize_path(path)
+	DirAccess.remove_absolute(abs_path)
+	var store := CareerSeasonStore.new(path)
+	var catalog := [
+		{"id": "endurance_run", "name": "ENDURANCE RUN", "path": "res://tracks/endurance_run.json"}
+	]
+	check.call(store.has_season() == false, "fresh career store has no season")
+	check.call(store.next_round().is_empty(), "no career round before the season starts")
+	check.call(store.new_season(4, "pro", 5, catalog), "career season starts")
+	check.call(
+		store.budget() == CareerSeasonStore.START_BUDGET, "career starts with starting budget"
+	)
+	var round_info := store.next_round()
+	check.call(int(round_info.get("index", -1)) == 0, "career starts at round 1")
+	check.call(str(round_info.get("track_id", "")) == "endurance_run", "career round has a track")
+	check.call(WeatherState.is_valid(str(round_info.get("weather", ""))), "career weather is valid")
+	check.call(store.next_upgrade_cost("aero") == 400, "first upgrade costs 400")
+	check.call(store.buy_upgrade("aero"), "buying an upgrade succeeds with budget")
+	check.call(int(store.upgrades().get("aero", 0)) == 1, "upgrade level increments")
+	check.call(store.budget() == 200, "upgrade cost is deducted from the budget")
+	check.call(not store.buy_upgrade("aero"), "next upgrade is blocked without budget")
+	check.call(not store.buy_upgrade("warp_drive"), "unknown upgrade branch is refused")
+
+	var classification := [
+		{"car_index": 1, "position": 2, "best_lap": 91.0, "finish_time": 300.0},
+		{"car_index": 0, "position": 1, "best_lap": 90.0, "finish_time": 299.0},
+	]
+	var result := store.record_result(classification)
+	check.call(int(result.get("prize", 0)) == 700, "P1 pays 700 credits")
+	check.call(int(result.get("budget", 0)) == 900, "prize is added to the budget")
+	check.call(int(result.get("round_index", -1)) == 0, "career result reports the round")
+	check.call(not bool(result.get("season_done", true)), "4-round season is not done after one")
+	check.call(store.next_round().get("index", -1) == 1, "career advances to the next round")
+	var table := CareerSeasonStore.results_table(result)
+	check.call(str(table.get("title", "")) == "CAREER", "career results table has a title")
+	check.call((table.get("table", []) as Array).size() == 3, "career results table has 3 rows")
+	check.call(store.buy_upgrade("aero"), "second upgrade bought after prize money")
+	check.call(int(store.upgrades().get("aero", 0)) == 2, "second upgrade level applied")
+
+	var mods := CareerSeasonStore.performance_mods(
+		{"aero": 2, "engine": 3, "chassis": 2, "brakes": 1}
+	)
+	check.call(is_equal_approx(float(mods["downforce"]), 1.05), "aero level 2 adds 5% downforce")
+	check.call(is_equal_approx(float(mods["torque"]), 1.06), "engine level 3 adds 6% torque")
+	check.call(
+		is_equal_approx(float(mods["mass_delta"]), -6.0), "mass delta combines chassis and brakes"
+	)
+	check.call(is_equal_approx(float(mods["brake"]), 1.03), "brake level 1 adds 3% torque")
+	var identity := CareerSeasonStore.performance_mods({})
+	check.call(
+		(
+			is_equal_approx(float(identity["downforce"]), 1.0)
+			and is_equal_approx(float(identity["torque"]), 1.0)
+			and is_equal_approx(float(identity["mass_delta"]), 0.0)
+		),
+		"zero upgrades are an identity"
+	)
+
+	for pos in [3, 5, 8]:
+		store.record_result([{"car_index": 0, "position": pos, "best_lap": 92.0}])
+	var state := store.state()
+	check.call(bool(state.get("done", false)), "career season completes after all rounds")
+	check.call(store.next_round().is_empty(), "finished career has no next round")
+	check.call(store.player_results().size() == 4, "career keeps four round results")
+	check.call(store.budget() == 100 + 450 + 300 + 150, "prizes accumulate across the season")
+	check.call(store.record_result(classification).is_empty(), "finished season rejects results")
+
+	check.call(store.new_season(4, "legend", 8, catalog), "next career season starts")
+	var next_state := store.state()
+	check.call(int(next_state.get("season", 0)) == 2, "next season increments the number")
+	check.call(int(next_state.get("budget", 0)) == 1000, "banked budget carries over")
+	check.call(
+		int((next_state.get("upgrades", {}) as Dictionary).get("aero", 0)) == 2,
+		"upgrades carry over"
+	)
+	check.call((next_state.get("results", []) as Array).is_empty(), "new season clears results")
+	check.call(store.buy_upgrade("chassis"), "chassis upgrade bought from banked budget")
+	check.call(store.budget() == 600, "banked budget covers the purchase")
+	store.abandon()
+	check.call(store.state().is_empty(), "abandon clears the career")
+	check.call(store.new_season(4, "pro", 5, catalog), "career restarts after abandon")
+	check.call(store.budget() == CareerSeasonStore.START_BUDGET, "restart resets the budget")
+	check.call(int(store.upgrades().get("aero", -1)) == 0, "restart resets upgrades")
+
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string("{broken json!!")
+	file.close()
+	check.call(store.state().is_empty(), "corrupt career file falls back to empty")
+	DirAccess.remove_absolute(abs_path)
+	DirAccess.remove_absolute(abs_path + ".tmp")

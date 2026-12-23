@@ -1,15 +1,15 @@
 extends Control
-## Main menu (0.4.0, extended 0.8.0): F1-broadcast look — animated flowing
-## backdrop, skewed red-accent buttons, settings screen, pre-race setup
-## (track / laps / AI difficulty), local stats panel, the offline
-## championship screen, the LAN lobby (0.16.0) and a disabled garage stub.
-## The menu is the entry scene; it switches into scenes/main.tscn with
-## Settings.launch_mode. A looping menu soundtrack rides the Music bus
-## (MenuMusic).
+## Main menu (0.4.0, extended 0.8.0/0.16.0/0.17.0): F1-broadcast look —
+## animated flowing backdrop, skewed red-accent buttons, settings screen,
+## pre-race setup (track / laps / AI difficulty), local stats panel, the
+## offline championship screen, career season, LAN lobby and the garage
+## setup editor. The menu is the entry scene; it switches into
+## scenes/main.tscn with Settings.launch_mode. A looping menu soundtrack
+## rides the Music bus (MenuMusic).
 ##
 ## Dev hook: APEX_SHOT_DIR=<dir> saves a menu screenshot and quits (visual
-## QA); APEX_SHOT_VIEW=settings|setup|stats|championship opens the respective
-## panel first.
+## QA); APEX_SHOT_VIEW=settings|setup|stats|championship|lan|garage|career
+## opens the respective panel first.
 
 const MAIN_SCENE := "res://scenes/main.tscn"
 
@@ -20,6 +20,8 @@ var _race_setup: RaceSetupPanel
 var _tt_setup: RaceSetupPanel
 var _career_panel: CareerPanel
 var _champ_panel: ChampionshipPanel
+var _career_season_panel: CareerSeasonPanel
+var _garage_panel: GaragePanel
 var _lan_panel: LanPanel
 
 
@@ -43,6 +45,12 @@ func _ready() -> void:
 	_champ_panel.setup_catalog(Settings.TRACKS, Settings.LAP_CHOICES, Settings.AI_LEVELS)
 	_champ_panel.setup_tyres(str(Settings.race.get("tyre", "slick")))
 	add_child(_champ_panel)
+	_career_season_panel = CareerSeasonPanel.new()
+	_career_season_panel.setup_catalog(Settings.TRACKS, Settings.LAP_CHOICES, Settings.AI_LEVELS)
+	add_child(_career_season_panel)
+	_garage_panel = GaragePanel.new()
+	_garage_panel.setup_catalog(Settings.TRACKS)
+	add_child(_garage_panel)
 	_lan_panel = LanPanel.new()
 	add_child(_lan_panel)
 	NetSession.race_started.connect(_on_net_race_started)
@@ -59,6 +67,11 @@ func _ready() -> void:
 		_champ_panel.visible = true
 	elif view == "lan":
 		_lan_panel.open()
+	elif view == "garage":
+		_garage_panel.open(str(Settings.race.get("track", Settings.DEFAULT_TRACK)))
+	elif view == "career":
+		_career_season_panel.rebuild()
+		_career_season_panel.visible = true
 	if not OS.get_environment("APEX_SHOT_DIR").is_empty():
 		_shot_dir = OS.get_environment("APEX_SHOT_DIR")
 
@@ -91,6 +104,8 @@ func _any_panel_visible() -> bool:
 		or _tt_setup.visible
 		or _career_panel.visible
 		or _champ_panel.visible
+		or _career_season_panel.visible
+		or _garage_panel.visible
 		or _lan_panel.visible
 	)
 
@@ -140,40 +155,53 @@ func _add_buttons() -> void:
 	box.anchor_right = 0.5
 	box.anchor_top = 0.5
 	box.anchor_bottom = 0.5
-	box.offset_left = -190
-	box.offset_right = 190
-	box.offset_top = -140
-	box.add_theme_constant_override("separation", 8)
+	box.offset_left = -200
+	box.offset_right = 200
+	box.offset_top = -150
+	box.add_theme_constant_override("separation", 6)
 	add_child(box)
 
-	var play := F1Theme.button("PLAY", 38, Vector2(380, 60))
+	var play := F1Theme.button("PLAY", 36, Vector2(400, 56))
 	play.pressed.connect(func() -> void: _race_setup.visible = true)
 	box.add_child(play)
 
-	var tt := F1Theme.button("TIME TRIAL", 28, Vector2(380, 52))
-	tt.pressed.connect(func() -> void: _tt_setup.visible = true)
-	box.add_child(tt)
+	var career := F1Theme.button("CAREER", 26, Vector2(400, 46))
+	career.pressed.connect(
+		func() -> void:
+			_career_season_panel.rebuild()
+			_career_season_panel.visible = true
+	)
+	box.add_child(career)
 
-	var lan := F1Theme.button("MULTIPLAYER", 28, Vector2(380, 52))
-	lan.pressed.connect(func() -> void: _lan_panel.open())
-	box.add_child(lan)
-
-	var settings := F1Theme.button("SETTINGS", 28, Vector2(380, 52))
-	settings.pressed.connect(func() -> void: _settings_panel.visible = true)
-	box.add_child(settings)
-
-	var stats := F1Theme.button("STATS", 28, Vector2(380, 56))
-	stats.pressed.connect(func() -> void: _career_panel.visible = true)
-	box.add_child(stats)
-
-	var champ := F1Theme.button("CHAMPIONSHIP", 28, Vector2(380, 52))
+	var champ := F1Theme.button("CHAMPIONSHIP", 26, Vector2(400, 46))
 	champ.pressed.connect(
 		func() -> void:
 			_champ_panel.rebuild()
 			_champ_panel.visible = true
 	)
 	box.add_child(champ)
-	box.add_child(F1Theme.stub_button("GARAGE", "gears"))
+
+	var tt := F1Theme.button("TIME TRIAL", 26, Vector2(400, 46))
+	tt.pressed.connect(func() -> void: _tt_setup.visible = true)
+	box.add_child(tt)
+
+	var lan := F1Theme.button("MULTIPLAYER", 26, Vector2(400, 46))
+	lan.pressed.connect(func() -> void: _lan_panel.open())
+	box.add_child(lan)
+
+	var garage := F1Theme.button("GARAGE", 26, Vector2(400, 46))
+	garage.pressed.connect(
+		func() -> void: _garage_panel.open(str(Settings.race.get("track", Settings.DEFAULT_TRACK)))
+	)
+	box.add_child(garage)
+
+	var stats := F1Theme.button("STATS", 26, Vector2(400, 46))
+	stats.pressed.connect(func() -> void: _career_panel.visible = true)
+	box.add_child(stats)
+
+	var settings := F1Theme.button("SETTINGS", 26, Vector2(400, 46))
+	settings.pressed.connect(func() -> void: _settings_panel.visible = true)
+	box.add_child(settings)
 
 	play.grab_focus()
 
@@ -186,7 +214,7 @@ func _on_net_race_started(_config: Dictionary) -> void:
 
 func _add_footer() -> void:
 	var version := Label.new()
-	version.text = "APEX GP  v0.16.0"
+	version.text = "APEX GP  v0.17.0"
 	version.add_theme_font_override("font", F1Theme.font("bold"))
 	version.add_theme_font_size_override("font_size", 16)
 	version.add_theme_color_override("font_color", F1Theme.TEXT_DIM)

@@ -35,6 +35,8 @@ PitLane (pit_lane из JSON) ──→ RacePit (обязательный сто�
                                авто-бокс игрока) ──→ AiDriver pit mode
 RaceFlags (жёлтый hazard) + RaceControl (синий флаг, штрафы, FINAL LAP)
 RaceRecords (career/championship) ──→ экран результатов
+CarSetup (гараж) + SetupStore (по трассам) + CareerSeasonStore (бюджет,
+  апгрейды) ──→ Car.apply_tuning() ──→ игрок (AI/чемпионат — spec)
 ```
 
 Трассы — данные, не код. Валидатор (`tracks/validate_tracks.gd`) гоняется в CI и

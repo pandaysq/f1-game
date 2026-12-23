@@ -152,6 +152,22 @@ var _wheelbase := 3.1
 var _steer_assist_grip := 0.90
 var _steer_assist_margin := 0.10
 var _steer_assist_min_speed := 8.0
+# Tuning (0.17.0): pristine constants cached in _ready so apply_tuning() can
+# combine garage setup + career upgrades from the same base every time.
+var _base_mass := 750.0
+var _base_com_y := -0.30
+var _base_susp_spring := 120000.0
+var _base_susp_damper := 8000.0
+var _base_susp_arb := 18000.0
+var _base_brake_max := 4000.0
+var _base_brake_bias := 0.58
+var _base_drag_coeff := 0.48
+var _base_front_wing_cf := 0.45
+var _base_rear_wing_cf := 0.55
+var _base_rr_coeff := 0.013
+var _setup_grip_mult := 1.0
+var _setup_rr_mult := 1.0
+var _upgrade_wear_mult := 1.0
 
 
 func _ready() -> void:
@@ -269,6 +285,17 @@ func _ready() -> void:
 	physics_material_override.friction = 0.2  # body contacts, not wheels
 	contact_monitor = true
 	max_contacts_reported = 4
+	_base_mass = _mass
+	_base_com_y = center_of_mass.y
+	_base_susp_spring = _susp_spring
+	_base_susp_damper = _susp_damper
+	_base_susp_arb = _susp_arb
+	_base_brake_max = _brake_max
+	_base_brake_bias = _brake_bias
+	_base_drag_coeff = _drag_coeff
+	_base_front_wing_cf = _front_wing_cf
+	_base_rear_wing_cf = _rear_wing_cf
+	_base_rr_coeff = float(_tires.get("rolling_resistance_coeff", 0.013))
 
 
 func _physics_process(delta: float) -> void:
@@ -333,6 +360,49 @@ func reset_tyres(new_compound: String = "") -> void:
 		compound = TyreCompound.sanitize(new_compound)
 	for i in range(_wear.size()):
 		_wear[i] = 0.0
+
+
+## Garage setup + career upgrades (0.17.0). Must be called after the car is
+## in the tree (_ready cached the base constants). Empty dictionaries give
+## the stock car; CarSetup defaults and zero upgrade levels are an identity.
+func apply_tuning(setup: Dictionary, upgrades: Dictionary = {}) -> void:
+	var s := CarSetup.mods(setup)
+	var u := CareerSeasonStore.performance_mods(upgrades)
+	var df_mult := float(s["downforce"]) * float(u["downforce"])
+	_front_wing_cf = _base_front_wing_cf * float(s["front_wing"]) * df_mult
+	_rear_wing_cf = _base_rear_wing_cf * float(s["rear_wing"]) * df_mult
+	_drag_coeff = _base_drag_coeff * float(s["drag"]) * float(u["drag"])
+	var stiffness := float(s["stiffness"])
+	_susp_spring = _base_susp_spring * stiffness
+	_susp_damper = _base_susp_damper * stiffness
+	_susp_arb = _base_susp_arb * stiffness
+	_brake_bias = clampf(float(s["brake_bias"]), 0.3, 0.8)
+	_brake_max = _base_brake_max * float(u["brake"])
+	_setup_grip_mult = float(s["grip"])
+	_setup_rr_mult = float(s["rolling_resistance"])
+	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
+	center_of_mass = Vector3(0.0, _base_com_y + float(s["com_dy"]), 0.0)
+	_mass = _base_mass + float(u["mass_delta"])
+	mass = _mass
+	_upgrade_wear_mult = float(u["wear"])
+	if powertrain != null:
+		powertrain.torque_mult = float(u["torque"])
+
+
+## Current tuning read-back for HUD/tests: effective multipliers vs stock.
+func tuning_snapshot() -> Dictionary:
+	return {
+		"mass": _mass,
+		"front_wing_cf": _front_wing_cf,
+		"rear_wing_cf": _rear_wing_cf,
+		"drag_coeff": _drag_coeff,
+		"spring": _susp_spring,
+		"brake_bias": _brake_bias,
+		"brake_max": _brake_max,
+		"grip": _setup_grip_mult,
+		"torque_mult": powertrain.torque_mult if powertrain != null else 1.0,
+		"wear_mult": _upgrade_wear_mult,
+	}
 
 
 func _update_steering(input: Dictionary, delta: float) -> void:
@@ -489,7 +559,7 @@ func _step_wheels(input: Dictionary, delta: float) -> void:
 
 		# tire wear (0.7.0): slip energy under load eats grip over a race;
 		# the wear factor multiplies the surface friction per wheel
-		var surface_mu := _surface_grip(i) * wear_grip_factor(_wear[i], _tires)
+		var surface_mu := _surface_grip(i) * wear_grip_factor(_wear[i], _tires) * _setup_grip_mult
 		surface_mu *= TyreCompound.grip(compound, track_wetness, _tires)
 		var fx := TireModel.longitudinal_force(fz, slip_ratio, surface_mu, _tires)
 		var fy := -TireModel.lateral_force(fz, slip_angle, surface_mu, _tires)
@@ -506,7 +576,11 @@ func _step_wheels(input: Dictionary, delta: float) -> void:
 			slip_angle,
 			delta,
 			_tires,
-			TyreCompound.wear_mult(compound, track_wetness, _tires) * wear_rate_mult,
+			(
+				TyreCompound.wear_mult(compound, track_wetness, _tires)
+				* wear_rate_mult
+				* _upgrade_wear_mult
+			),
 		)
 
 		var axle_bias := bias if _front_mask[i] else 1.0 - bias
@@ -534,7 +608,7 @@ func _step_wheels(input: Dictionary, delta: float) -> void:
 		apply_force(forward * fx + side * fy, contact - global_transform.origin)
 		# rolling resistance (0.7.0): small load-proportional road drag that
 		# makes the car coast down instead of rolling forever
-		var rr_coeff := float(_tires.get("rolling_resistance_coeff", 0.013))
+		var rr_coeff := _base_rr_coeff * _setup_rr_mult
 		apply_force(
 			forward * rolling_resistance(fz, v_forward, rr_coeff), contact - global_transform.origin
 		)

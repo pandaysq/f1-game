@@ -106,6 +106,8 @@ func _ready() -> void:
 		_mode = "tt"
 	elif mode == "championship":
 		_mode = "championship"
+	elif mode == "career":
+		_mode = "career"
 	# A LAN race is always a plain race: the saved launch mode may still say
 	# "championship", but its points/results must not absorb a LAN match.
 	if NetSession.in_race():
@@ -305,6 +307,12 @@ func _setup_race() -> void:
 	# assist stack from AiDriver.setup.
 	cars[0].assists_on = Settings.assists.duplicate()
 	cars[0].compound = TyreCompound.sanitize(str(race_cfg.get("tyre", "slick")))
+	# Garage setup (0.17.0) applies to the local player everywhere; career
+	# upgrades (budget tree) only in career races, other modes stay spec.
+	var career_upgrades: Dictionary = {}
+	if _mode == "career":
+		career_upgrades = CareerSeasonStore.new().upgrades()
+	cars[0].apply_tuning(SetupStore.new().load_for(track_id), career_upgrades)
 	for j in range(cars.size()):
 		var st: Dictionary = {
 			"pos": cars[j].global_transform.origin,
@@ -415,6 +423,7 @@ func _setup_time_trial() -> void:
 	var car := VehicleFactory.build()
 	add_child(car)
 	car.assists_on = Settings.assists.duplicate()
+	car.apply_tuning(SetupStore.new().load_for(track_id))
 	car.global_transform = TrackBuilder.spawn_transform(track)
 	cars.append(car)  # single-car session: keeps _update_* paths uniform
 	tt_session = TimeTrial.new(track)
@@ -521,7 +530,11 @@ func _update_race(delta: float) -> void:
 	if not _race_over and not session.classification.is_empty():
 		_race_over = true
 		Sfx.finish()
-		var champ := RaceRecords.record_championship(session) if _mode == "championship" else {}
+		var champ := {}
+		if _mode == "championship":
+			champ = RaceRecords.record_championship(session)
+		elif _mode == "career":
+			champ = RaceRecords.record_career_round(_mode, session)
 		race_hud.show_results(session.classification, RaceRecords.championship_names(_mode), champ)
 		if not NetSession.in_race():
 			RaceRecords.record_career(track_id, session)
@@ -642,7 +655,11 @@ func _fake_race_result() -> void:
 			)
 		)
 	_race_over = true
-	var champ := RaceRecords.record_championship(session) if _mode == "championship" else {}
+	var champ := {}
+	if _mode == "championship":
+		champ = RaceRecords.record_championship(session)
+	elif _mode == "career":
+		champ = RaceRecords.record_career_round(_mode, session)
 	race_hud.show_results(session.classification, RaceRecords.championship_names(_mode), champ)
 	print("[race] fake result shown (APEX_FAKE_RESULT)")
 

@@ -774,6 +774,8 @@ func hide_results() -> void:
 
 ## Championship points table under the classification (top 5 + the player's
 ## row when further down). champ empty in plain races -> section stays hidden.
+## 0.17.0: career rounds pass {title, sub, table:[{left,name,value,highlight}]}
+## instead of standings; the same slab renders the prize/budget summary.
 func _show_championship_table(champ: Dictionary) -> void:
 	var box: VBoxContainer = _results_root.get_meta("champ_box")
 	var rows_box: VBoxContainer = _results_root.get_meta("champ_rows")
@@ -784,9 +786,29 @@ func _show_championship_table(champ: Dictionary) -> void:
 		return
 	var season_done := bool(champ.get("season_done", false))
 	var header: Label = _results_root.get_meta("champ_title")
-	header.text = "CHAMPIONSHIP"
+	header.text = str(champ.get("title", "CHAMPIONSHIP"))
 	var sub: Label = _results_root.get_meta("champ_sub")
-	sub.text = "FINAL" if season_done else "AFTER ROUND %d" % (int(champ.get("round_index", 0)) + 1)
+	if champ.has("sub"):
+		sub.text = str(champ.get("sub", ""))
+	else:
+		sub.text = (
+			"FINAL" if season_done else "AFTER ROUND %d" % (int(champ.get("round_index", 0)) + 1)
+		)
+	if champ.has("table"):
+		var table: Array = champ.get("table", [])
+		for row in table:
+			if not row is Dictionary:
+				continue
+			var row_entry: Dictionary = row
+			rows_box.add_child(
+				_champ_row(
+					str(row_entry.get("left", "")),
+					str(row_entry.get("name", "")),
+					str(row_entry.get("value", "")),
+					bool(row_entry.get("highlight", false))
+				)
+			)
+		return
 	var standings: Array = champ.get("standings", [])
 	var shown := 0
 	for i in range(standings.size()):

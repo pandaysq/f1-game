@@ -73,8 +73,9 @@ var touch_scale: float = 1.0
 ## FPS chip in the race HUD (device fps testing, 0.10.2).
 var show_fps: bool = true
 
-## Launch mode chosen in the main menu ("race" | "tt"). The main scene reads
-## it; APEX_MODE env still wins for headless/test runs.
+## Launch mode chosen in the main menu ("race" | "tt" | "championship" |
+## "career"). The main scene reads it; APEX_MODE env still wins for
+## headless/test runs.
 var launch_mode: String = "race"
 
 

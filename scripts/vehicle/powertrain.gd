@@ -6,6 +6,8 @@ extends RefCounted
 var gear: int = 1  # 0 = reverse (R), 1..8 forward
 var rpm: float = 3000.0
 var shifting_until: float = 0.0  # sim time until which torque is cut
+## Career power-unit upgrade multiplier (0.17.0): 1.0 = stock engine.
+var torque_mult: float = 1.0
 
 var _engine: Dictionary
 var _gearbox: Dictionary
@@ -26,7 +28,7 @@ func output_torque(throttle: float, sim_time: float) -> float:
 		return 0.0
 	if rpm >= redline_rpm():
 		return 0.0
-	return torque_at(rpm) * clampf(throttle, 0.0, 1.0)
+	return torque_at(rpm) * torque_mult * clampf(throttle, 0.0, 1.0)
 
 
 ## Torque [Nm] interpolated from the curve (values are positive).
